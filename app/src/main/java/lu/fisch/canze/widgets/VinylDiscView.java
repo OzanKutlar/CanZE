@@ -122,6 +122,9 @@ public class VinylDiscView extends View {
     private float angle;
     private float velocity;
     private boolean playing;
+    private boolean scrubbing;
+    private float rimNormalWidth;
+    private float rimScrubWidth;
     private boolean frameScheduled;
     private long lastFrameNanos;
 
@@ -148,7 +151,9 @@ public class VinylDiscView extends View {
         outgoingPaint.setStyle(Paint.Style.FILL);
         groovePaint.setStyle(Paint.Style.STROKE);
         rimPaint.setStyle(Paint.Style.STROKE);
-        rimPaint.setStrokeWidth(1.5f * density);
+        rimNormalWidth = 1.5f * density;
+        rimScrubWidth = 3f * density;
+        rimPaint.setStrokeWidth(rimNormalWidth);
         rimPaint.setColor(COLOR_RIM);
         holeRimPaint.setStyle(Paint.Style.STROKE);
         holeRimPaint.setStrokeWidth(2f * density);
@@ -193,6 +198,27 @@ public class VinylDiscView extends View {
         if (this.playing == playing) return;
         this.playing = playing;
         scheduleFrame();
+    }
+
+    /**
+     * While scrubbing the record only follows the finger: the motor spin is frozen and the
+     * rim lights up. Afterwards the spin eases back in from wherever the finger left it.
+     */
+    public void setScrubbing(boolean active) {
+        if (scrubbing == active) return;
+        scrubbing = active;
+        velocity = 0f;
+        rimPaint.setColor(active ? COLOR_ACCENT : COLOR_RIM);
+        rimPaint.setStrokeWidth(active ? rimScrubWidth : rimNormalWidth);
+        invalidate();
+        scheduleFrame();
+    }
+
+    /** Turns the record by the finger's rotation (positive = clockwise). Only while scrubbing. */
+    public void addScrubRotation(float degrees) {
+        if (!scrubbing || Float.isNaN(degrees) || Float.isInfinite(degrees)) return;
+        angle = (angle + degrees) % 360f;
+        invalidate();
     }
 
     // ------------------------------------------------------------------ carousel
@@ -310,7 +336,7 @@ public class VinylDiscView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         cx = w / 2f;
         cy = h / 2f;
-        radius = Math.max(0f, Math.min(w, h) / 2f - rimPaint.getStrokeWidth());
+        radius = Math.max(0f, Math.min(w, h) / 2f - rimNormalWidth);
         holeRadius = radius * HOLE_FRACTION;
         labelRadius = radius * LABEL_FRACTION;
         discBounds.set(cx - radius, cy - radius, cx + radius, cy + radius);
@@ -564,7 +590,7 @@ public class VinylDiscView extends View {
     }
 
     private boolean needsFrames(long now) {
-        return playing || velocity > 0f || isCrossfading(now) || isOutgoingActive(now)
+        return (playing && !scrubbing) || velocity > 0f || isCrossfading(now) || isOutgoingActive(now)
                 || phase == PHASE_ENTERING || isSpringing(now);
     }
 
@@ -591,6 +617,10 @@ public class VinylDiscView extends View {
     }
 
     private void advance(float dt) {
+        if (scrubbing) {
+            velocity = 0f;
+            return;
+        }
         float target = playing ? DEGREES_PER_SECOND : 0f;
         float rate = playing ? SPIN_UP_RATE : SPIN_DOWN_RATE;
         velocity += (target - velocity) * Math.min(1f, rate * dt);

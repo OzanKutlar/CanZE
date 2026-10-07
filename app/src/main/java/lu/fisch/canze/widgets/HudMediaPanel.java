@@ -8,6 +8,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.SystemClock;
 import android.text.TextUtils;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AccelerateInterpolator;
@@ -63,6 +64,11 @@ public final class HudMediaPanel implements NowPlayingListener {
     private static final long HOP_UP_MS = 110L;
     private static final long HOP_DOWN_MS = 140L;
     private static final long PROGRESS_GLIDE_MS = 300L;
+    /** Audible scrubbing: at most one seek per interval, and only for a real move. */
+    private static final long SCRUB_SEEK_INTERVAL_MS = 250L;
+    private static final long SCRUB_MIN_SEEK_STEP_MS = 250L;
+    /** A light haptic tick every this much playback time while scrubbing. */
+    private static final long SCRUB_DETENT_MS = 5000L;
 
     // ------------------------------------------------------------------ shapes
 
@@ -161,6 +167,16 @@ public final class HudMediaPanel implements NowPlayingListener {
     private ValueAnimator shuffleColorAnimator;
     private ValueAnimator progressGlide;
 
+    // Disc scrubbing: position at the long press, rotation since then, last seek sent.
+    private boolean scrubbing;
+    private long scrubBaseMs;
+    private float scrubDegrees;
+    private long scrubTargetMs;
+    private long scrubSentMs;
+    private long scrubSentAt;
+    private long scrubDetent;
+    private String scrubTrackKey;
+
     private final SeekBar.OnSeekBarChangeListener seekListener = new SeekBar.OnSeekBarChangeListener() {
         @Override
         public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
@@ -221,11 +237,13 @@ public final class HudMediaPanel implements NowPlayingListener {
 
     public void onPause() {
         dragging = false;
+        abortScrub();
         settleAnimations();
         if (tracker != null) tracker.stop();
     }
 
     public void release() {
+        abortScrub();
         settleAnimations();
         if (tracker != null) tracker.release();
     }
@@ -241,6 +259,7 @@ public final class HudMediaPanel implements NowPlayingListener {
             updateSlot(false, now);
             return;
         }
+        if (scrubbing) sendScrubSeek(scrubTargetMs, false);
         renderProgress(state, now);
         if (optimisticUntil != 0L && now >= optimisticUntil) renderPlayState(state, now);
     }
@@ -257,6 +276,7 @@ public final class HudMediaPanel implements NowPlayingListener {
         long now = SystemClock.elapsedRealtime();
         settlePendingSeek(next, now);
         state = next;
+        if (scrubbing && !canKeepScrubbing(next)) abortScrub();
         render(now);
     }
 
@@ -327,6 +347,21 @@ public final class HudMediaPanel implements NowPlayingListener {
             @Override
             public void onRelease(float offsetPx, boolean commit) {
                 onDiscReleased(offsetPx, commit);
+            }
+
+            @Override
+            public boolean onScrubStart() {
+                return startScrub();
+            }
+
+            @Override
+            public void onScrub(float deltaDegrees) {
+                scrubBy(deltaDegrees);
+            }
+
+            @Override
+            public void onScrubEnd(boolean commit) {
+                endScrub(commit);
             }
         });
         PressFeedback.attach(chip, null, SOFT_PRESS_SCALE);
@@ -435,6 +470,98 @@ public final class HudMediaPanel implements NowPlayingListener {
         if (vinyl.isAwaitingTrack()) vinyl.enter(-discExitDirection);
     }
 
+    // ------------------------------------------------------------------ disc scrubbing
+
+    /** Long press on the disc: freezes the readout at the live position and follows the finger. */
+    private boolean startScrub() {
+        NowPlaying current = state;
+        if (tracker == null || !current.active || !current.canSeek) return false;
+        if (dragging || vinyl.isAwaitingTrack()) return false;
+        long now = SystemClock.elapsedRealtime();
+        cancelAnimator(progressGlide);
+        progressGlide = null;
+        scrubBaseMs = PlaybackClock.clamp(displayedPosition(current, now), current.durationMs);
+        scrubDegrees = 0f;
+        scrubTargetMs = scrubBaseMs;
+        scrubSentMs = scrubBaseMs;
+        scrubSentAt = now;
+        scrubDetent = ScrubMath.detent(scrubBaseMs, SCRUB_DETENT_MS);
+        scrubTrackKey = trackKey(current);
+        scrubbing = true;
+        setSeekHighlight(true);
+        vinyl.setScrubbing(true);
+        return true;
+    }
+
+    /** Clockwise fast-forwards, counter-clockwise rewinds; one turn is 30 s. */
+    private void scrubBy(float deltaDegrees) {
+        if (!scrubbing) return;
+        long duration = state.durationMs;
+        float previous = scrubDegrees;
+        scrubDegrees = ScrubMath.clampDegrees(scrubBaseMs, previous + deltaDegrees, duration);
+        float applied = scrubDegrees - previous;
+        if (applied != 0f) vinyl.addScrubRotation(applied);
+        long target = ScrubMath.target(scrubBaseMs, scrubDegrees, duration);
+        showScrubPosition(target, duration);
+        tickDetent(target);
+        sendScrubSeek(target, false);
+    }
+
+    /** Finger lifted: one exact seek to where the disc was left. Cancelled: keep what was heard. */
+    private void endScrub(boolean commit) {
+        if (!scrubbing) return;
+        long finalMs = commit ? scrubTargetMs : scrubSentMs;
+        boolean moved = finalMs != scrubBaseMs || scrubSentMs != scrubBaseMs;
+        abortScrub();
+        if (!moved || !commitSeekMs(finalMs)) {
+            renderProgress(state, SystemClock.elapsedRealtime());
+        }
+    }
+
+    /** Stops scrubbing without seeking any further (pause, track change, seeking lost). */
+    private void abortScrub() {
+        if (!scrubbing) return;
+        scrubbing = false;
+        vinyl.setScrubbing(false);
+        setSeekHighlight(false);
+    }
+
+    private boolean canKeepScrubbing(NowPlaying next) {
+        return next.active && next.canSeek && trackKey(next).equals(scrubTrackKey);
+    }
+
+    private void showScrubPosition(long positionMs, long durationMs) {
+        scrubTargetMs = positionMs;
+        elapsedView.setText(PlaybackClock.format(positionMs));
+        shownElapsedSecond = NO_VALUE;
+        int progress = PlaybackClock.toPermille(positionMs, durationMs);
+        if (seekBar.getProgress() != progress) seekBar.setProgress(progress);
+    }
+
+    private void tickDetent(long positionMs) {
+        long detent = ScrubMath.detent(positionMs, SCRUB_DETENT_MS);
+        if (detent == scrubDetent) return;
+        scrubDetent = detent;
+        vinyl.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+    }
+
+    /** Audible scrubbing: throttled seeks while the finger moves; {@code force} skips the throttle. */
+    private void sendScrubSeek(long targetMs, boolean force) {
+        if (tracker == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (!force) {
+            if (now - scrubSentAt < SCRUB_SEEK_INTERVAL_MS) return;
+            if (Math.abs(targetMs - scrubSentMs) < SCRUB_MIN_SEEK_STEP_MS) return;
+        }
+        scrubSentMs = targetMs;
+        scrubSentAt = now;
+        tracker.seekTo(targetMs);
+    }
+
+    private static String trackKey(NowPlaying current) {
+        return current.source + '|' + current.title;
+    }
+
     // ------------------------------------------------------------------ gear slot
 
     /** Media takes the slot at once; gear only returns after the hold-off. */
@@ -541,13 +668,23 @@ public final class HudMediaPanel implements NowPlayingListener {
     }
 
     private void commitSeek(int progress) {
+        commitSeekMs(PlaybackClock.fromPermille(progress, state.durationMs));
+    }
+
+    /**
+     * Seeks and holds the bar at the target until the player confirms.
+     *
+     * @return false when the player cannot seek right now
+     */
+    private boolean commitSeekMs(long targetMs) {
         NowPlaying current = state;
-        if (tracker == null || !current.active || !current.canSeek) return;
-        long target = PlaybackClock.fromPermille(progress, current.durationMs);
+        if (tracker == null || !current.active || !current.canSeek) return false;
+        long target = PlaybackClock.clamp(targetMs, current.durationMs);
         pendingSeekMs = target;
         pendingSeekAt = SystemClock.elapsedRealtime();
         tracker.seekTo(target);
         renderProgress(current, pendingSeekAt);
+        return true;
     }
 
     /** Holds the bar at the requested spot until the player confirms the seek. */
@@ -617,7 +754,7 @@ public final class HudMediaPanel implements NowPlayingListener {
      * already left, so only the entry remains.
      */
     private void renderDisc(NowPlaying current, long now) {
-        String key = current.source + '|' + current.title;
+        String key = trackKey(current);
         if (discKey == null || key.equals(discKey)) {
             discKey = key;
             vinyl.setArt(current.art);
@@ -732,7 +869,7 @@ public final class HudMediaPanel implements NowPlayingListener {
             shownDurationMs = duration;
             durationView.setText(duration > 0L ? PlaybackClock.format(duration) : NO_TIME);
         }
-        if (dragging) return;
+        if (dragging || scrubbing) return;
         long position = displayedPosition(current, now);
         int progress = PlaybackClock.toPermille(position, duration);
         if (!isRunning(progressGlide) && seekBar.getProgress() != progress) seekBar.setProgress(progress);
