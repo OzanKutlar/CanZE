@@ -476,6 +476,18 @@
     <string name="hud_media_pause">Pause</string>
     <string name="hud_media_seek">Song position</string>
 
+    <!-- Car HUD incoming calls -->
+
+    <string name="hud_call_unknown_caller">Unknown caller</string>
+    <string name="hud_call_source_phone">INCOMING CALL</string>
+    <string name="hud_call_source_whatsapp">WHATSAPP CALL</string>
+    <string name="hud_call_hold_label">HOLD</string>
+    <string name="hud_call_accept_label">ANSWER</string>
+    <string name="hud_call_decline_description">Decline the call. Press and hold</string>
+    <string name="hud_call_accept_description">Answer the call</string>
+    <string name="hud_call_avatar_description">Caller photo</string>
+    <string name="hud_call_action_failed">Could not reach the call. Please use the phone</string>
+
     <!-- Charging HUD -->
 
     <string name="title_activity_charging_hud">Charging HUD</string>

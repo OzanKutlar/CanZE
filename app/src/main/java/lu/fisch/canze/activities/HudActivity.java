@@ -39,6 +39,7 @@ import lu.fisch.canze.bluetooth.BluetoothManager;
 import lu.fisch.canze.devices.Device;
 import lu.fisch.canze.interfaces.DebugListener;
 import lu.fisch.canze.interfaces.FieldListener;
+import lu.fisch.canze.widgets.HudCallPanel;
 import lu.fisch.canze.widgets.HudMediaPanel;
 
 /**
@@ -164,6 +165,7 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
     private double demoTime;
     private double demoSoc = DEMO_START_SOC;
     private HudMediaPanel mediaPanel;
+    private HudCallPanel callPanel;
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -178,6 +180,7 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         wireDemoControls();
         watchLayout();
         mediaPanel = new HudMediaPanel(this);
+        callPanel = new HudCallPanel(this);
         applyMediaLayout(getResources().getConfiguration());
     }
 
@@ -188,12 +191,14 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         uiHandler.removeCallbacks(tickTask);
         uiHandler.post(tickTask);
         if (mediaPanel != null) mediaPanel.onResume();
+        if (callPanel != null) callPanel.onResume();
     }
 
     @Override
     protected void onPause() {
         uiHandler.removeCallbacks(tickTask);
         uiHandler.removeCallbacks(fitTask);
+        if (callPanel != null) callPanel.onPause();
         if (mediaPanel != null) mediaPanel.onPause();
         super.onPause();
     }
@@ -201,6 +206,7 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
+        if (callPanel != null) callPanel.release();
         if (mediaPanel != null) mediaPanel.release();
         super.onDestroy();
     }

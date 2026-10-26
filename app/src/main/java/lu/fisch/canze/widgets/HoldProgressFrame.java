@@ -44,6 +44,8 @@ public class HoldProgressFrame extends FrameLayout {
     }
 
     public static final long HOLD_DURATION_MS = 1500L;
+    private static final long MIN_HOLD_MS = 200L;
+    private static final long MAX_HOLD_MS = 10000L;
     private static final long RETRACT_DURATION_MS = 250L;
     private static final long FADE_DURATION_MS = 350L;
     private static final long TAP_MAX_MS = 300L;
@@ -70,6 +72,7 @@ public class HoldProgressFrame extends FrameLayout {
     };
 
     private OnHoldCompleteListener listener;
+    private long holdDurationMs = HOLD_DURATION_MS;
     private float density = 1f;
     private float outlineLength;
     private float progress;
@@ -107,6 +110,17 @@ public class HoldProgressFrame extends FrameLayout {
 
     public void setOnHoldCompleteListener(OnHoldCompleteListener listener) {
         this.listener = listener;
+    }
+
+    /** Overrides the default {@link #HOLD_DURATION_MS}; clamped to a sane range. */
+    public void setHoldDurationMs(long durationMs) {
+        holdDurationMs = Math.max(MIN_HOLD_MS, Math.min(MAX_HOLD_MS, durationMs));
+    }
+
+    /** Overrides the default yellow progress stroke. */
+    public void setStrokeColor(int color) {
+        strokePaint.setColor(color);
+        invalidate();
     }
 
     // ------------------------------------------------------------------ geometry
@@ -193,7 +207,7 @@ public class HoldProgressFrame extends FrameLayout {
         fadeAlpha = 1f;
         progress = from;
         pressStartMs = now;
-        stateStartMs = now - (long) (from * HOLD_DURATION_MS);
+        stateStartMs = now - (long) (from * holdDurationMs);
         ViewCompat.postInvalidateOnAnimation(this);
     }
 
@@ -213,7 +227,7 @@ public class HoldProgressFrame extends FrameLayout {
         float elapsed = Math.max(0L, now - stateStartMs);
         switch (state) {
             case STATE_HOLDING:
-                progress = Math.min(1f, elapsed / HOLD_DURATION_MS);
+                progress = Math.min(1f, elapsed / holdDurationMs);
                 if (progress >= 1f) completeHold(now);
                 break;
             case STATE_RETRACTING:

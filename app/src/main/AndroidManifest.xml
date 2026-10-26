@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Car HUD call card: answer/decline fallback for phone apps without notification buttons -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
     <supports-screens
         android:largeScreens="true"
