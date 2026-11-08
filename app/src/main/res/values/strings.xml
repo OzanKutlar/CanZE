@@ -457,6 +457,8 @@
     <string name="hud_unit_mph">mph</string>
     <string name="hud_label_soc" formatted="false">SoC %</string>
     <string name="hud_label_gear">GEAR</string>
+    <string name="hud_label_energy">ENERGY kWh</string>
+    <string name="hud_soc_toggle_description">State of charge. Tap to switch between percent and kWh</string>
     <string name="hud_demo_start">Start demo</string>
     <string name="hud_demo_badge">DEMO &#183; tap to stop</string>
 

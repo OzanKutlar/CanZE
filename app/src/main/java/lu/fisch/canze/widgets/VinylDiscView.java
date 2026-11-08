@@ -37,6 +37,8 @@ public class VinylDiscView extends View {
     private static final long SLIDE_NANOS = 420000000L;
     private static final long MIN_SLIDE_NANOS = 120000000L;
     private static final long SPRING_NANOS = 320000000L;
+    private static final float REWIND_RATE = 5f;           // 1/s, share of the remaining turn per second
+    private static final float REWIND_DONE_DEGREES = 0.5f;
     private static final float SLIDE_FADE = 0.7f;
     private static final int PHASE_SHOWN = 0;
     private static final int PHASE_HIDDEN = 1;
@@ -123,6 +125,9 @@ public class VinylDiscView extends View {
     private float velocity;
     private boolean playing;
     private boolean scrubbing;
+    private boolean rewinding;
+    private float rewindRemaining;
+    private float exitOffset;
     private float rimNormalWidth;
     private float rimScrubWidth;
     private boolean frameScheduled;
@@ -208,6 +213,7 @@ public class VinylDiscView extends View {
         if (scrubbing == active) return;
         scrubbing = active;
         velocity = 0f;
+        if (active) cancelRewind();
         rimPaint.setColor(active ? COLOR_ACCENT : COLOR_RIM);
         rimPaint.setStrokeWidth(active ? rimScrubWidth : rimNormalWidth);
         invalidate();
@@ -219,6 +225,31 @@ public class VinylDiscView extends View {
         if (!scrubbing || Float.isNaN(degrees) || Float.isInfinite(degrees)) return;
         angle = (angle + degrees) % 360f;
         invalidate();
+    }
+
+    /**
+     * Spins the record by {@code degrees} (negative = backwards) as a lerp to a stop: fast at
+     * first, easing out, after which the motor spin eases back in. Used when "previous"
+     * restarts the song. Ignored while scrubbing.
+     */
+    public void rewind(float degrees) {
+        if (scrubbing || degrees == 0f || Float.isNaN(degrees) || Float.isInfinite(degrees)) return;
+        velocity = 0f;
+        if (Motion.durationScale(getContext()) <= 0f) {
+            angle = (angle + degrees) % 360f;
+            cancelRewind();
+            invalidate();
+            return;
+        }
+        rewindRemaining = degrees;
+        rewinding = true;
+        invalidate();
+        scheduleFrame();
+    }
+
+    /** True while a {@link #rewind(float)} is still turning the record. */
+    public boolean isRewinding() {
+        return rewinding;
     }
 
     // ------------------------------------------------------------------ carousel
@@ -256,11 +287,13 @@ public class VinylDiscView extends View {
         long base = Motion.scaledNanos(getContext(), SLIDE_NANOS);
         clearPrevious();
         clearOutgoing();
+        cancelRewind();
         phase = PHASE_HIDDEN;
         dragOffset = 0f;
         springNanos = 0L;
+        exitOffset = -directionSign(direction) * travel;
         if (base > 0L && travel > 0f && isShown()) {
-            float to = -directionSign(direction) * travel;
+            float to = exitOffset;
             float share = Math.min(2f, Math.abs(to - from) / travel);
             outgoingArt = art;
             outgoingShader = artShader;
@@ -300,9 +333,39 @@ public class VinylDiscView extends View {
         return phase == PHASE_HIDDEN;
     }
 
+    /**
+     * Brings a record that left through {@link #exit(int)} back to the centre, reversing
+     * from wherever its slide is now. Used when the player ignored the skip.
+     */
+    public void returnInPlace() {
+        if (phase != PHASE_HIDDEN) return;
+        long now = System.nanoTime();
+        float from = isOutgoingActive(now) ? outgoingOffset(now) : exitOffset;
+        float travel = slideDistance();
+        long base = Motion.scaledNanos(getContext(), SLIDE_NANOS);
+        clearOutgoing();
+        clearPrevious();
+        dragOffset = 0f;
+        springNanos = 0L;
+        if (base <= 0L || travel <= 0f || from == 0f || !isShown()) {
+            phase = PHASE_SHOWN;
+            enterNanos = 0L;
+            invalidate();
+            return;
+        }
+        float share = Math.min(1f, Math.abs(from) / travel);
+        phase = PHASE_ENTERING;
+        enterFrom = from;
+        enterStartNanos = now;
+        enterNanos = Math.max(MIN_SLIDE_NANOS, (long) (base * share));
+        invalidate();
+        scheduleFrame();
+    }
+
     /** Ends every slide at once and shows the current record resting in the centre. */
     public void showInPlace() {
         clearOutgoing();
+        cancelRewind();
         phase = PHASE_SHOWN;
         dragOffset = 0f;
         springNanos = 0L;
@@ -590,7 +653,7 @@ public class VinylDiscView extends View {
     }
 
     private boolean needsFrames(long now) {
-        return (playing && !scrubbing) || velocity > 0f || isCrossfading(now) || isOutgoingActive(now)
+        return (playing && !scrubbing) || rewinding || velocity > 0f || isCrossfading(now) || isOutgoingActive(now)
                 || phase == PHASE_ENTERING || isSpringing(now);
     }
 
@@ -621,10 +684,30 @@ public class VinylDiscView extends View {
             velocity = 0f;
             return;
         }
+        if (rewinding) {
+            advanceRewind(dt);
+            return;
+        }
         float target = playing ? DEGREES_PER_SECOND : 0f;
         float rate = playing ? SPIN_UP_RATE : SPIN_DOWN_RATE;
         velocity += (target - velocity) * Math.min(1f, rate * dt);
         if (!playing && velocity < STOP_VELOCITY) velocity = 0f;
         angle = (angle + velocity * dt) % 360f;
+    }
+
+    /** Each frame covers a fixed share of what is left, so the spin decelerates smoothly to rest. */
+    private void advanceRewind(float dt) {
+        velocity = 0f;
+        float step = rewindRemaining * Math.min(1f, REWIND_RATE * dt);
+        angle = (angle + step) % 360f;
+        rewindRemaining -= step;
+        if (Math.abs(rewindRemaining) >= REWIND_DONE_DEGREES) return;
+        angle = (angle + rewindRemaining) % 360f;
+        cancelRewind();
+    }
+
+    private void cancelRewind() {
+        rewinding = false;
+        rewindRemaining = 0f;
     }
 }

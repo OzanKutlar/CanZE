@@ -32,6 +32,7 @@ import lu.fisch.canze.media.NowPlaying;
 import lu.fisch.canze.media.NowPlayingListener;
 import lu.fisch.canze.media.NowPlayingTracker;
 import lu.fisch.canze.media.PlaybackClock;
+import lu.fisch.canze.media.SkipOutcome;
 
 /**
  * Car HUD media player. While a player session exists (playing or paused) it takes the
@@ -56,6 +57,8 @@ public final class HudMediaPanel implements NowPlayingListener {
     private static final long OPTIMISTIC_WINDOW_MS = 1500L;
     private static final long SKIP_DIRECTION_WINDOW_MS = 3000L;
     private static final long DISC_RETURN_MS = 2000L;
+    /** How long a mid-song swipe to "previous" waits for the player's answer. */
+    private static final long PREVIOUS_ANSWER_WINDOW_MS = 2500L;
     private static final long ALPHA_FADE_MS = 200L;
     private static final long MORPH_HALF_MS = 90L;
     private static final long PULSE_MS = 350L;
@@ -161,6 +164,13 @@ public final class HudMediaPanel implements NowPlayingListener {
     private String discKey;
     private int discExitDirection = TrackTransition.DIRECTION_NEXT;
     private long discExitAt;
+    private String discExitKey;
+    private long discExitBaseMs;
+
+    // A mid-song swipe to "previous" waiting for the player's answer (restart or new track).
+    private String pendingPreviousKey;
+    private long pendingPreviousBaseMs;
+    private long pendingPreviousAt;
     private boolean shuffleColorInitialised;
     private int shuffleTargetColor = COLOR_IDLE;
     private int shuffleShownColor = COLOR_IDLE;
@@ -275,6 +285,8 @@ public final class HudMediaPanel implements NowPlayingListener {
         if (next == null) return;
         long now = SystemClock.elapsedRealtime();
         settlePendingSeek(next, now);
+        handlePreviousAnswer(next, now);
+        returnDiscIfRestarted(next);
         state = next;
         if (scrubbing && !canKeepScrubbing(next)) abortScrub();
         render(now);
@@ -376,13 +388,13 @@ public final class HudMediaPanel implements NowPlayingListener {
         previousCell.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                onSkipTapped(TrackTransition.DIRECTION_PREVIOUS);
+                onSkipTapped(TrackTransition.DIRECTION_PREVIOUS, false);
             }
         });
         nextCell.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                onSkipTapped(TrackTransition.DIRECTION_NEXT);
+                onSkipTapped(TrackTransition.DIRECTION_NEXT, false);
             }
         });
         shuffleCell.setOnClickListener(new View.OnClickListener() {
@@ -421,22 +433,34 @@ public final class HudMediaPanel implements NowPlayingListener {
     }
 
     /**
-     * Buttons and disc swipes. The record leaves at once (left for next, right for
-     * previous); the new one slides in when the player reports the track change.
+     * Buttons and disc swipes. Normally the record leaves at once (left for next, right for
+     * previous) and the new one slides in when the player reports the track change.
+     *
+     * "Previous" mid-song is special, because players restart the song instead:
+     *  - button: the native behaviour is kept; the record spins back in place and the bar
+     *    returns to 0:00 (a second tap within a few seconds then goes back a track);
+     *  - swipe: the record leaves as usual and, if the player only restarted the same song,
+     *    {@link #handlePreviousAnswer} sends one more "previous".
      *
      * @return false when the player cannot skip in that direction
      */
-    private boolean onSkipTapped(int direction) {
+    private boolean onSkipTapped(int direction, boolean fromSwipe) {
         NowPlaying current = state;
         if (tracker == null || !current.active) return false;
         boolean next = direction == TrackTransition.DIRECTION_NEXT;
         if (next ? !current.canNext : !current.canPrevious) return false;
         long now = SystemClock.elapsedRealtime();
+        long position = displayedPosition(current, now);
+        boolean restartLikely = !next && SkipOutcome.expectsRestart(position);
         lastSkipDirection = direction;
         lastSkipAt = now;
-        discExitDirection = direction;
-        discExitAt = now;
-        vinyl.exit(direction);
+        clearPendingPrevious();
+        if (restartLikely && fromSwipe) armPendingPrevious(current, position, now);
+        if (restartLikely && !fromSwipe && !vinyl.isAwaitingTrack()) {
+            showRestart(position, now);
+        } else {
+            exitDisc(current, direction, position, now);
+        }
         nudge(next ? nextCell : previousCell, direction);
         if (next) {
             tracker.next();
@@ -446,13 +470,85 @@ public final class HudMediaPanel implements NowPlayingListener {
         return true;
     }
 
+    private void exitDisc(NowPlaying current, int direction, long positionMs, long now) {
+        discExitDirection = direction;
+        discExitAt = now;
+        discExitKey = trackKey(current);
+        discExitBaseMs = positionMs;
+        vinyl.exit(direction);
+    }
+
+    /** Button "previous" mid-song: the record spins back in place and the bar returns to 0:00. */
+    private void showRestart(long positionMs, long now) {
+        vinyl.rewind(SkipOutcome.rewindDegrees(positionMs));
+        pendingSeekMs = 0L;
+        pendingSeekAt = now;
+        glideProgress(0);
+        renderProgress(state, now);
+    }
+
+    private void armPendingPrevious(NowPlaying current, long positionMs, long now) {
+        pendingPreviousKey = trackKey(current);
+        pendingPreviousBaseMs = positionMs;
+        pendingPreviousAt = now;
+    }
+
+    private void clearPendingPrevious() {
+        pendingPreviousKey = null;
+    }
+
+    /**
+     * Follows the player's answer to a mid-song swipe to "previous". If the player only
+     * restarted the same song, one more "previous" is sent (now near the start, the player
+     * goes back a track). A new track or the end of the window drops the check. At most once
+     * per swipe, so it can never loop.
+     */
+    private void handlePreviousAnswer(NowPlaying next, long now) {
+        if (pendingPreviousKey == null) return;
+        String key = trackKey(next);
+        boolean expired = now - pendingPreviousAt > PREVIOUS_ANSWER_WINDOW_MS;
+        if (expired || !next.active || !key.equals(pendingPreviousKey)) {
+            clearPendingPrevious();
+            return;
+        }
+        if (!SkipOutcome.isRestart(pendingPreviousKey, pendingPreviousBaseMs, pendingPreviousAt,
+                key, next.positionMs, next.positionUpdatedAtMs)) return;
+        clearPendingPrevious();
+        sendSecondPrevious(next, now);
+    }
+
+    /** The record is already away; it keeps waiting for the real previous track. */
+    private void sendSecondPrevious(NowPlaying next, long now) {
+        if (tracker == null || !next.canPrevious) return;
+        lastSkipDirection = TrackTransition.DIRECTION_PREVIOUS;
+        lastSkipAt = now;
+        discExitAt = now;
+        discExitBaseMs = next.positionMs;
+        tracker.previous();
+    }
+
+    /**
+     * The record left for a skip, but the player only jumped back within the same song:
+     * bring it straight back, spinning backwards, instead of waiting for the
+     * {@link #returnDiscIfIgnored} fallback. Skipped while a swipe may still send its second
+     * "previous".
+     */
+    private void returnDiscIfRestarted(NowPlaying next) {
+        if (discExitAt == 0L || pendingPreviousKey != null || !vinyl.isAwaitingTrack()) return;
+        if (!SkipOutcome.isJumpBack(discExitKey, discExitBaseMs, discExitAt,
+                trackKey(next), next.positionMs, next.positionUpdatedAtMs)) return;
+        discExitAt = 0L;
+        vinyl.returnInPlace();
+        vinyl.rewind(SkipOutcome.rewindDegrees(discExitBaseMs - next.positionMs));
+    }
+
     /** Drag the record left for the next song, right for the previous one. */
     private void onDiscReleased(float offsetPx, boolean commit) {
         if (commit && offsetPx != 0f) {
             int direction = offsetPx < 0f
                     ? TrackTransition.DIRECTION_NEXT
                     : TrackTransition.DIRECTION_PREVIOUS;
-            if (onSkipTapped(direction)) return;
+            if (onSkipTapped(direction, true)) return;
         }
         vinyl.releaseDrag();
     }
@@ -636,6 +732,8 @@ public final class HudMediaPanel implements NowPlayingListener {
         hasShownTrack = false;
         discKey = null;
         discExitAt = 0L;
+        discExitKey = null;
+        clearPendingPrevious();
         vinyl.showInPlace();
         displayedSource = null;
         displayedTitle = null;
@@ -956,6 +1054,7 @@ public final class HudMediaPanel implements NowPlayingListener {
         settleTransform(vinyl);
         vinyl.showInPlace();
         discExitAt = 0L;
+        clearPendingPrevious();
         settleTransform(chip);
         optimisticUntil = 0L;
         setSeekHighlight(false);

@@ -203,11 +203,16 @@
                 android:layout_height="1dp"
                 android:background="#1A2436" />
 
-            <!-- State of charge -->
+            <!-- State of charge: tap to switch between percent and kWh -->
             <FrameLayout
+                android:id="@+id/hudSocBand"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_weight="1">
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:contentDescription="@string/hud_soc_toggle_description"
+                android:focusable="true">
 
                 <TextView
                     android:id="@+id/hudSoc"
@@ -222,6 +227,7 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/hudSocLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="top|start"

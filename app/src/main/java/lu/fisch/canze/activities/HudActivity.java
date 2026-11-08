@@ -15,6 +15,7 @@
 
 package lu.fisch.canze.activities;
 
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -36,6 +37,7 @@ import lu.fisch.canze.R;
 import lu.fisch.canze.actors.Field;
 import lu.fisch.canze.actors.Utils;
 import lu.fisch.canze.bluetooth.BluetoothManager;
+import lu.fisch.canze.classes.SocGradient;
 import lu.fisch.canze.devices.Device;
 import lu.fisch.canze.interfaces.DebugListener;
 import lu.fisch.canze.interfaces.FieldListener;
@@ -57,6 +59,10 @@ import lu.fisch.canze.widgets.HudMediaPanel;
  * Values that have not been refreshed for a few seconds are dimmed.
  *
  * Without a link and without live data, a "Start demo" button runs a scripted drive cycle.
+ *
+ * Tapping the SoC band switches between percent and available energy in kWh (427.49, a
+ * free frame polled once a second). The readout colour follows a green / yellow / red /
+ * grey gradient of the SoC in both modes.
  */
 public class HudActivity extends CanzeActivity implements FieldListener, DebugListener {
 
@@ -65,14 +71,17 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
     private static final String SID_SPEED = "5d7.0";
     private static final String SID_SOC = "42e.0";
     private static final String SID_GEAR = "7ec.622238.29";
+    private static final String SID_ENERGY = "427.49";
     private static final int SOC_INTERVAL_MS = 200;
     private static final int GEAR_INTERVAL_MS = 2000;
+    private static final int ENERGY_INTERVAL_MS = 1000;
 
     // ------------------------------------------------------------------ values
 
     private static final int NO_VALUE = Integer.MIN_VALUE;
     private static final int MAX_SPEED = 999;
     private static final int MAX_CACHED_SPEED = 300;
+    private static final int MAX_ENERGY_TENTHS = 9999;
     private static final String DASH = "\u2013";
     private static final int GEAR_PARK = 1;
     private static final int GEAR_REVERSE = 2;
@@ -96,15 +105,17 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
     // ------------------------------------------------------------------ colours
 
     private static final int COLOR_SPEED = Color.parseColor("#FFFFFF");
-    private static final int COLOR_SOC_OK = Color.parseColor("#00E676");
-    private static final int COLOR_SOC_MID = Color.parseColor("#FFD600");
-    private static final int COLOR_SOC_LOW = Color.parseColor("#FF5252");
     private static final int COLOR_GEAR_DRIVE = Color.parseColor("#00E676");
     private static final int COLOR_GEAR_REVERSE = Color.parseColor("#FF5252");
     private static final int COLOR_GEAR_HOLD = Color.parseColor("#FFD600");
     private static final int COLOR_STALE = Color.parseColor("#4A5B73");
-    private static final int SOC_LOW_HUNDREDTHS = 1500;
-    private static final int SOC_MID_HUNDREDTHS = 3000;
+
+    // ------------------------------------------------------------------ SoC / kWh toggle
+
+    private static final String HUD_PREFS = "lu.fisch.canze.hud";
+    private static final String PREF_SHOW_ENERGY = "soc_shows_energy";
+    private static final long SOC_SWAP_FADE_MS = 160L;
+    private static final float SOC_SWAP_START_ALPHA = 0.15f;
 
     // ------------------------------------------------------------------ demo
 
@@ -112,6 +123,7 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
     private static final double DEMO_CRUISE_KMH = 50.0;
     private static final double DEMO_REVERSE_KMH = 5.0;
     private static final double DEMO_START_SOC = 78.0;
+    private static final double DEMO_CAPACITY_KWH = 52.0;
     private static final double DEMO_DRAIN_PER_KMH_S = 0.0006; // %/s per km/h
     private static final double SOC_QUANTUM = 0.02;            // resolution of 42e.0
 
@@ -145,20 +157,26 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
     private volatile int speedValue = NO_VALUE;
     private volatile int socHundredths = NO_VALUE;
     private volatile int gearCode = NO_VALUE;
+    private volatile int energyTenths = NO_VALUE;
     private volatile long speedUpdatedNanos;
     private volatile long socUpdatedNanos;
     private volatile long gearUpdatedNanos;
+    private volatile long energyUpdatedNanos;
     private volatile long lastRealSampleNanos;
 
     // Main thread only.
     private TextView speedView;
     private TextView socView;
     private TextView gearView;
+    private View socBand;
+    private TextView socLabel;
     private View demoButton;
     private View demoBadge;
     private int shownSpeed = NO_VALUE;
     private int shownSoc = NO_VALUE;
     private int shownGear = NO_VALUE;
+    private boolean shownEnergyMode;
+    private boolean showEnergy;
     private char decimalSeparator = '.';
     private boolean demoActive;
     private boolean linkErrorReported;
@@ -177,7 +195,9 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         hideActionBar();
         decimalSeparator = DecimalFormatSymbols.getInstance().getDecimalSeparator();
         bindViews();
+        loadSocMode();
         wireDemoControls();
+        wireSocToggle();
         watchLayout();
         mediaPanel = new HudMediaPanel(this);
         callPanel = new HudCallPanel(this);
@@ -198,6 +218,7 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
     protected void onPause() {
         uiHandler.removeCallbacks(tickTask);
         uiHandler.removeCallbacks(fitTask);
+        settleSocFade();
         if (callPanel != null) callPanel.onPause();
         if (mediaPanel != null) mediaPanel.onPause();
         super.onPause();
@@ -253,6 +274,8 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         speedView = findViewById(R.id.hudSpeed);
         socView = findViewById(R.id.hudSoc);
         gearView = findViewById(R.id.hudGear);
+        socBand = findViewById(R.id.hudSocBand);
+        socLabel = findViewById(R.id.hudSocLabel);
         demoButton = findViewById(R.id.hudDemoButton);
         demoBadge = findViewById(R.id.hudDemoBadge);
         TextView speedUnit = findViewById(R.id.hudSpeedUnit);
@@ -280,6 +303,68 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
                 stopDemo(true);
             }
         });
+    }
+
+    // ------------------------------------------------------------------ SoC / kWh toggle
+
+    /** The SoC band switches between percent and kWh on tap. */
+    private void wireSocToggle() {
+        if (socBand == null) return;
+        socBand.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleSocMode();
+            }
+        });
+    }
+
+    private void toggleSocMode() {
+        showEnergy = !showEnergy;
+        saveSocMode();
+        applySocLabel();
+        fadeSocSwap();
+        render(System.nanoTime());
+    }
+
+    private SharedPreferences hudPrefs() {
+        return getSharedPreferences(HUD_PREFS, MODE_PRIVATE);
+    }
+
+    private void loadSocMode() {
+        try {
+            showEnergy = hudPrefs().getBoolean(PREF_SHOW_ENERGY, false);
+        } catch (RuntimeException e) {
+            showEnergy = false;
+            MainActivity.debug("HUD: cannot read SoC display mode: " + e.getMessage());
+        }
+        applySocLabel();
+    }
+
+    private void saveSocMode() {
+        try {
+            hudPrefs().edit().putBoolean(PREF_SHOW_ENERGY, showEnergy).apply();
+        } catch (RuntimeException e) {
+            MainActivity.debug("HUD: cannot save SoC display mode: " + e.getMessage());
+        }
+    }
+
+    private void applySocLabel() {
+        if (socLabel == null) return;
+        socLabel.setText(showEnergy ? R.string.hud_label_energy : R.string.hud_label_soc);
+    }
+
+    /** A quick fade-in makes the unit swap read as deliberate. */
+    private void fadeSocSwap() {
+        if (socView == null) return;
+        socView.animate().cancel();
+        socView.setAlpha(SOC_SWAP_START_ALPHA);
+        socView.animate().alpha(1f).setDuration(SOC_SWAP_FADE_MS).start();
+    }
+
+    private void settleSocFade() {
+        if (socView == null) return;
+        socView.animate().cancel();
+        socView.setAlpha(1f);
     }
 
     /** Text sizes are fitted once per size change, never per update. */
@@ -334,6 +419,7 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         addField(SID_SPEED, Device.INTERVAL_ASAPFAST);
         addField(SID_SOC, SOC_INTERVAL_MS);
         addField(SID_GEAR, GEAR_INTERVAL_MS);
+        addField(SID_ENERGY, ENERGY_INTERVAL_MS);
     }
 
     /** Runs on the poller thread. Only writes volatile state and queues one render. */
@@ -353,6 +439,9 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         } else if (SID_GEAR.equalsIgnoreCase(sid)) {
             acceptGear((int) Math.round(value));
             gearUpdatedNanos = now;
+        } else if (SID_ENERGY.equalsIgnoreCase(sid)) {
+            energyTenths = toTenths(value);
+            energyUpdatedNanos = now;
         } else {
             return;
         }
@@ -379,6 +468,11 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         return (int) Math.round(clamped * 100.0);
     }
 
+    private static int toTenths(double kwh) {
+        double clamped = Math.max(0.0, Math.min(MAX_ENERGY_TENTHS / 10.0, kwh));
+        return (int) Math.round(clamped * 10.0);
+    }
+
     // ------------------------------------------------------------------ rendering
 
     private void render(long now) {
@@ -397,13 +491,18 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         setColorIfChanged(speedView, isStale(speedUpdatedNanos, now) ? COLOR_STALE : COLOR_SPEED);
     }
 
+    /** Percent or kWh, coloured by the SoC gradient either way; dimmed when the shown value is stale. */
     private void renderSoc(long now) {
-        int value = socHundredths;
-        if (value != shownSoc) {
+        boolean energy = showEnergy;
+        int value = energy ? energyTenths : socHundredths;
+        if (value != shownSoc || energy != shownEnergyMode) {
             shownSoc = value;
-            socView.setText(socText(value));
+            shownEnergyMode = energy;
+            socView.setText(energy ? energyText(value) : socText(value));
         }
-        setColorIfChanged(socView, isStale(socUpdatedNanos, now) ? COLOR_STALE : socColor(value));
+        long updated = energy ? energyUpdatedNanos : socUpdatedNanos;
+        boolean dim = isStale(updated, now) || value == NO_VALUE;
+        setColorIfChanged(socView, dim ? COLOR_STALE : socColor(socHundredths));
     }
 
     private void renderGear(long now) {
@@ -431,16 +530,22 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         return socText;
     }
 
+    private CharSequence energyText(int tenths) {
+        if (tenths == NO_VALUE) return DASH;
+        socText.setLength(0);
+        socText.append(tenths / 10).append(decimalSeparator).append(tenths % 10);
+        return socText;
+    }
+
     private static String gearText(int code) {
         if (code < 0 || code >= GEAR_LETTERS.length) return DASH;
         return GEAR_LETTERS[code];
     }
 
+    /** Green at 100 %, yellow at 40 %, red at 20 %, grey at 0 %; neutral while SoC is unknown. */
     private static int socColor(int hundredths) {
-        if (hundredths == NO_VALUE) return COLOR_STALE;
-        if (hundredths < SOC_LOW_HUNDREDTHS) return COLOR_SOC_LOW;
-        if (hundredths < SOC_MID_HUNDREDTHS) return COLOR_SOC_MID;
-        return COLOR_SOC_OK;
+        if (hundredths == NO_VALUE) return COLOR_SPEED;
+        return SocGradient.colorFor(hundredths);
     }
 
     private static int gearColor(int code) {
@@ -525,9 +630,11 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         speedValue = NO_VALUE;
         socHundredths = NO_VALUE;
         gearCode = NO_VALUE;
+        energyTenths = NO_VALUE;
         speedUpdatedNanos = 0L;
         socUpdatedNanos = 0L;
         gearUpdatedNanos = 0L;
+        energyUpdatedNanos = 0L;
     }
 
     private void advanceDemo(double dtSeconds, long now) {
@@ -539,9 +646,11 @@ public class HudActivity extends CanzeActivity implements FieldListener, DebugLi
         speedValue = toDisplaySpeed(speed);
         socHundredths = toHundredths(quantised);
         gearCode = demoGearAt(demoTime);
+        energyTenths = toTenths(quantised * DEMO_CAPACITY_KWH / 100.0);
         speedUpdatedNanos = now;
         socUpdatedNanos = now;
         gearUpdatedNanos = now;
+        energyUpdatedNanos = now;
     }
 
     /** Scripted 40 s cycle: park, pull away, cruise, brake, reverse, park. */
