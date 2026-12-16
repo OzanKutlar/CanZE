@@ -17,27 +17,19 @@ package lu.fisch.canze.classes;
 
 import android.content.SharedPreferences;
 
-/**
- * One charging session: start time and the latest charging power.
- *
- * Energy added is the latest charging power multiplied by the time since the session
- * started. This assumes the power has been constant since the start of the charge, which
- * holds for the Fluence Z.E.: it charges at the same rate on any AC source and does not taper.
- *
- * Thread-safe: the poller thread feeds samples while the UI thread reads and saves.
- * A null SharedPreferences gives an in-memory session (used by demo mode).
- */
+/** Accumulates observed DC energy only. Never bridge a stale gap or process restart. */
 public final class ChargeSession {
 
     private static final double MAX_POWER_KW = 400.0;
     private static final double MS_PER_HOUR = 3600000.0;
 
     private static final String KEY_START = "chargeSession.startMs";
-    private static final String KEY_POWER = "chargeSession.powerKw";
+    private static final String KEY_ENERGY = "chargeSession.integratedKwh";
+    private static final long MAX_GAP_MS = 6000L;
 
     /** Keys written by the previous integrating implementation; removed on save. */
     private static final String[] OBSOLETE_KEYS = {
-            "chargeSession.energyKwh",
+            "chargeSession.powerKw", "chargeSession.energyKwh",
             "chargeSession.liveKwh",
             "chargeSession.liveSocRise",
             "chargeSession.lastSoc",
@@ -49,6 +41,8 @@ public final class ChargeSession {
 
     private long startMs;
     private double powerKw;
+    private double energyKwh;
+    private long lastMs = -1;
 
     public ChargeSession(SharedPreferences prefs) {
         this.prefs = prefs;
@@ -56,13 +50,14 @@ public final class ChargeSession {
 
     /** Restores the stored session, or starts a new one at nowMs if there is none. */
     public synchronized void load(long nowMs) {
-        if (prefs == null || !prefs.contains(KEY_START)) {
+        if (prefs == null || !prefs.contains(KEY_START) || !prefs.contains(KEY_ENERGY)) {
             reset(nowMs);
             return;
         }
         try {
             startMs = prefs.getLong(KEY_START, nowMs);
-            powerKw = readDouble(KEY_POWER, 0.0);
+            energyKwh = readDouble(KEY_ENERGY, 0.0);
+            lastMs = -1;
         } catch (ClassCastException e) {
             // Stored with another type: start over rather than guess.
             reset(nowMs);
@@ -72,30 +67,46 @@ public final class ChargeSession {
     }
 
     private void sanitise(long nowMs) {
-        if (startMs <= 0L || startMs > nowMs) startMs = nowMs;
-        if (!isValidPower(powerKw)) powerKw = 0.0;
+        if (startMs <= 0L || startMs > nowMs || Double.isNaN(energyKwh)
+                || Double.isInfinite(energyKwh) || energyKwh < 0) reset(nowMs);
     }
 
     /** Starts a fresh session at nowMs and persists it. */
     public synchronized void reset(long nowMs) {
         startMs = nowMs;
-        powerKw = 0.0;
+        energyKwh = 0;
+        lastMs = -1;
         save();
     }
 
-    /** Records the current charging power in kW. */
     public synchronized void onPower(double kw) {
-        if (Double.isNaN(kw) || Double.isInfinite(kw)) return;
-        powerKw = Math.max(0.0, Math.min(MAX_POWER_KW, kw));
+        onPower(kw, System.currentTimeMillis());
+    }
+
+    /** Hold the previous sample until the next fresh observation. */
+    public synchronized void onPower(double kw, long nowMs) {
+        if (nowMs < startMs || !isValidPower(kw)) {
+            breakSampling();
+            return;
+        }
+        long elapsed = nowMs - lastMs;
+        if (lastMs >= 0 && elapsed > 0 && elapsed <= MAX_GAP_MS)
+            energyKwh += powerKw * elapsed / MS_PER_HOUR;
+        lastMs = nowMs;
+        powerKw = kw;
+    }
+
+    public synchronized void breakSampling() {
+        lastMs = -1;
     }
 
     public synchronized long getElapsedMs(long nowMs) {
         return Math.max(0L, nowMs - startMs);
     }
 
-    /** Current kW multiplied by the hours since the session started. */
+    /** No extrapolation beyond the last observed sample. */
     public synchronized double getEnergyKwh(long nowMs) {
-        return powerKw * getElapsedMs(nowMs) / MS_PER_HOUR;
+        return energyKwh;
     }
 
     /** Persists the session; a no-op for in-memory sessions. */
@@ -103,7 +114,7 @@ public final class ChargeSession {
         if (prefs == null) return;
         SharedPreferences.Editor editor = prefs.edit()
                 .putLong(KEY_START, startMs)
-                .putLong(KEY_POWER, Double.doubleToRawLongBits(powerKw));
+                .putLong(KEY_ENERGY, Double.doubleToRawLongBits(energyKwh));
         for (String key : OBSOLETE_KEYS) editor.remove(key);
         editor.apply();
     }
@@ -116,3 +127,4 @@ public final class ChargeSession {
         return !Double.isNaN(v) && !Double.isInfinite(v) && v >= 0.0 && v <= MAX_POWER_KW;
     }
 }
+

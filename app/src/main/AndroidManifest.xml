@@ -123,6 +123,15 @@
             android:name=".activities.ChargingHudActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:label="@string/title_activity_charging_hud" />
+        <activity android:name=".activities.VehicleControlsActivity"
+            android:exported="false" android:label="@string/vehicle_controls"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fluence.reports"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/fluence_reports" />
+        </provider>
         <activity android:name=".activities.CanSeeActivity"></activity>
 
         <!-- Lets the Car HUD read and control the media session of any player. -->

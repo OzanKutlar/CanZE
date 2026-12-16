@@ -496,7 +496,7 @@
     <string name="button_ChargingHud">Charging HUD</string>
     <string name="charging_hud_label_power">CHARGING kW</string>
     <string name="charging_hud_label_time">TIME &#183; HOLD TO RESET</string>
-    <string name="charging_hud_label_energy">kWh ADDED</string>
+    <string name="charging_hud_label_energy">kWh RECORDED</string>
     <string name="charging_hud_full_in">full in %1$s</string>
     <string name="charging_hud_hold_hint">Hold the time panel to reset the session</string>
 
@@ -695,4 +695,5 @@
     <string name="reconnect_back">Back to main menu</string>
 
 
+    <string name="vehicle_controls">Vehicle Controls</string>
 </resources>

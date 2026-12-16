@@ -63,6 +63,8 @@ public class ExperimentalFragment extends Fragment {
         activateButton(view, R.id.buttonHud, HudActivity.class, false);
         activateButton(view, R.id.buttonChargingHud, ChargingHudActivity.class, false);
 
+        activateButton(view, R.id.buttonVehicleControls,
+                lu.fisch.canze.activities.VehicleControlsActivity.class, false);
         return view;
     }
 
