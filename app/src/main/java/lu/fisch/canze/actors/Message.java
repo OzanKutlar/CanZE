@@ -51,6 +51,10 @@ public class Message {
     private final String data;
     private final boolean error;
     private final int errorKind;
+    private final String originalPayload;
+
+    /** Retains the ECU refusal code without changing legacy error handling. */
+    public String getOriginalPayload() { return originalPayload; }
 
     /** Errors created this way are ERROR_OTHER and never cause a frame to be blacklisted. */
     public Message(Frame frame, String data, boolean error) {
@@ -61,6 +65,7 @@ public class Message {
         if (frame == null) throw new IllegalArgumentException("a message needs a frame");
         if (MainActivity.isVerbose()) MainActivity.debug("Message.new.data:" + data);
         this.frame = frame;
+        this.originalPayload = data;
         if (frame.isIsoTp() && data != null && data.startsWith("7f")) {
             // the ECU answered but refused: on a non standard car the strongest possible signal
             // that the PID simply does not exist

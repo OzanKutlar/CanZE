@@ -128,6 +128,13 @@
 
                 </TableRow>
 
+                <TableRow android:layout_width="match_parent" android:layout_height="wrap_content">
+                    <Button android:id="@+id/buttonVehicleControls"
+                        style="?android:attr/button" android:layout_width="0dp"
+                        android:layout_height="wrap_content" android:layout_weight="1"
+                        android:layout_margin="4dp" android:drawableLeft="@mipmap/button_charge"
+                        android:text="@string/vehicle_controls" />
+                </TableRow>
             </TableLayout>
 
         </ScrollView>

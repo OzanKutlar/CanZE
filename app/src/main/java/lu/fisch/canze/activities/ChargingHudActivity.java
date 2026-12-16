@@ -52,8 +52,7 @@ import lu.fisch.canze.widgets.HoldProgressFrame;
  *    (EVC HV voltage x current / 1000), polled every POWER_INTERVAL_MS via ISO-TP;
  *  - plug state (654.2) is polled slowly and time to full (654.32) rides along on 654.
  *
- * Energy added is the current power multiplied by the session time, since the Fluence Z.E.
- * charges at a constant rate.
+ * Energy added integrates observed battery power across fresh samples only.
  *
  * The session lives in ChargeSession and is persisted. It resets automatically when the
  * plug goes from disconnected to connected, and manually by holding the time panel.
@@ -208,6 +207,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
         uiHandler.removeCallbacks(tickTask);
         uiHandler.removeCallbacks(fitTask);
         detachSiblingListeners();
+        if (realSession != null) realSession.breakSampling();
         saveRealSession(System.currentTimeMillis());
         super.onPause();
     }
@@ -411,7 +411,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
         } else if (SID_DC_POWER.equalsIgnoreCase(sid)) {
             powerTenths = toTenths(value);
             powerUpdatedNanos = nowNanos;
-            session.onPower(value);
+            if (plugState != PLUG_OUT) session.onPower(value, nowMs);
         } else if (SID_PLUG.equalsIgnoreCase(sid)) {
             onPlug(value >= 0.5, nowMs, session);
         } else if (SID_TIME_TO_FULL.equalsIgnoreCase(sid)) {
@@ -427,6 +427,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
     private void onPlug(boolean connected, long nowMs, ChargeSession session) {
         int previous = plugState;
         plugState = connected ? PLUG_IN : PLUG_OUT;
+        if (!connected) session.breakSampling();
         if (previous == PLUG_OUT && connected) {
             session.reset(nowMs);
             appendDebugMessage("Charging HUD: plug connected, session reset");

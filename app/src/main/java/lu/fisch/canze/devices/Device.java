@@ -21,6 +21,10 @@
 
 package lu.fisch.canze.devices;
 
+import java.util.concurrent.atomic.AtomicReference;
+import lu.fisch.canze.actors.Ecu;
+import lu.fisch.canze.actors.Ecus;
+import lu.fisch.canze.classes.FluenceProbe;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -154,6 +158,15 @@ public abstract class Device {
     /** Ends on a stop request, an interrupt, or when a newer poller has replaced this one. */
     private void pollLoop(Thread self) {
         while (isCurrentPoller(self)) {
+            if (BluetoothManager.getInstance().isConnected()) {
+                ProbeJob job = pendingProbe.getAndSet(null);
+                if (job != null) {
+                    runProbe(job);
+                    if (!sleepPoller(100) || !isCurrentPoller(self)) return;
+                    // Give normal activity and safety polling a turn between reads.
+                    if (!hasWork()) continue;
+                }
+            }
             if (!hasWork() || !BluetoothManager.getInstance().isConnected()) {
                 if (!sleepPoller(IDLE_SLEEP_MS)) return;
             } else {
@@ -161,6 +174,62 @@ public abstract class Device {
                 queryNextFilter();
             }
         }
+    }
+
+    // One read at a time on the existing transport owner. Never change sessions,
+    // reset filters outside the driver, or blacklist a DID after a manual scan.
+    public interface ProbeListener {
+        void result(String payload, String problem, long durationMs);
+    }
+
+    public static final class ProbeJob {
+        final FluenceProbe probe;
+        final ProbeListener listener;
+        volatile boolean cancelled;
+
+        public ProbeJob(FluenceProbe probe, ProbeListener listener) {
+            this.probe = probe;
+            this.listener = listener;
+        }
+    }
+
+    private final AtomicReference<ProbeJob> pendingProbe = new AtomicReference<ProbeJob>();
+
+    public boolean enqueueProbe(ProbeJob job) {
+        return pendingProbe.compareAndSet(null, job);
+    }
+
+    public void cancelProbe(ProbeJob job) {
+        job.cancelled = true;
+        pendingProbe.compareAndSet(job, null);
+    }
+
+    private void runProbe(ProbeJob job) {
+        FluenceProbe p = job.probe;
+        long start = System.nanoTime();
+        String raw = "", problem = "";
+        try {
+            Ecu ecu = Ecus.getInstance().getByFromId(p.rx);
+            if (job.cancelled) return;
+            if (ecu == null || ecu.getToId() != p.tx) {
+                problem = "ECU mapping unavailable";
+            } else if (MainActivity.device != this || MainActivity.car != MainActivity.CAR_FLUENCE
+                    || BluetoothManager.getInstance().isDummyMode()) {
+                problem = "Vehicle connection changed";
+            } else {
+                Message reply = requestIsoTpFrame(new Frame(p.rx, 0, ecu, p.prefix(), null));
+                if (reply.isError() && reply.getErrorKind() != Message.ERROR_UNSUPPORTED) {
+                    problem = reply.getErrorKind() == Message.ERROR_TIMEOUT
+                            ? "No reply (ECU may be asleep)" : "Transport error " + reply.getError();
+                } else {
+                    raw = reply.getOriginalPayload();
+                }
+            }
+        } catch (RuntimeException ex) {
+            problem = "Read failed " + ex.getClass().getSimpleName();
+            MainActivity.debug("Fluence read failed " + ex);
+        }
+        if (!job.cancelled) job.listener.result(raw, problem, (System.nanoTime() - start) / 1000000L);
     }
 
     private void handleInitFailure(Thread self) {
