@@ -43,6 +43,8 @@ public final class ChargeSession {
     private double powerKw;
     private double energyKwh;
     private long lastMs = -1;
+    private long covered;
+    public synchronized long coverageMs() { return covered; }
 
     public ChargeSession(SharedPreferences prefs) {
         this.prefs = prefs;
@@ -56,6 +58,7 @@ public final class ChargeSession {
         }
         try {
             startMs = prefs.getLong(KEY_START, nowMs);
+            covered = prefs.getLong("chargeSession.coverage",0);
             energyKwh = readDouble(KEY_ENERGY, 0.0);
             lastMs = -1;
         } catch (ClassCastException e) {
@@ -74,6 +77,7 @@ public final class ChargeSession {
     /** Starts a fresh session at nowMs and persists it. */
     public synchronized void reset(long nowMs) {
         startMs = nowMs;
+        covered = 0;
         energyKwh = 0;
         lastMs = -1;
         save();
@@ -90,8 +94,10 @@ public final class ChargeSession {
             return;
         }
         long elapsed = nowMs - lastMs;
-        if (lastMs >= 0 && elapsed > 0 && elapsed <= MAX_GAP_MS)
+        if (lastMs >= 0 && elapsed > 0 && elapsed <= MAX_GAP_MS) {
             energyKwh += powerKw * elapsed / MS_PER_HOUR;
+            covered += elapsed;
+        }
         lastMs = nowMs;
         powerKw = kw;
     }
@@ -113,6 +119,7 @@ public final class ChargeSession {
     public synchronized void save() {
         if (prefs == null) return;
         SharedPreferences.Editor editor = prefs.edit()
+                .putLong("chargeSession.coverage",covered)
                 .putLong(KEY_START, startMs)
                 .putLong(KEY_ENERGY, Double.doubleToRawLongBits(energyKwh));
         for (String key : OBSOLETE_KEYS) editor.remove(key);

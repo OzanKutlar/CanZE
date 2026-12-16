@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import lu.fisch.canze.actors.Ecu;
 import lu.fisch.canze.actors.Ecus;
 import lu.fisch.canze.classes.FluenceProbe;
+import lu.fisch.canze.classes.FluenceRecorder;
+import lu.fisch.canze.classes.FluenceSignal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -160,8 +162,9 @@ public abstract class Device {
         while (isCurrentPoller(self)) {
             if (BluetoothManager.getInstance().isConnected()) {
                 ProbeJob job = pendingProbe.getAndSet(null);
-                if (job != null) {
-                    runProbe(job);
+                if (job != null || FluenceRecorder.active()) {
+                    if (job != null) runProbe(job);
+                    else recordOne();
                     if (!sleepPoller(100) || !isCurrentPoller(self)) return;
                     // Give normal activity and safety polling a turn between reads.
                     if (!hasWork()) continue;
@@ -202,6 +205,35 @@ public abstract class Device {
     public void cancelProbe(ProbeJob job) {
         job.cancelled = true;
         pendingProbe.compareAndSet(job, null);
+    }
+
+    private void recordOne() {
+        if (MainActivity.device!=this || BluetoothManager.getInstance().isDummyMode()
+                || MainActivity.car!=MainActivity.CAR_FLUENCE || MainActivity.vehicleMoving()) {
+            FluenceRecorder.stop("Vehicle or profile changed");
+            return;
+        }
+        FluenceRecorder.Sample ticket=FluenceRecorder.next();
+        if (ticket==null) return;
+        FluenceSignal p=ticket.signal;
+        long start=System.nanoTime();
+        String raw="", error="";
+        try {
+            Ecu ecu=p.passive()?null:Ecus.getInstance().getByFromId(p.rx);
+            if (!p.passive() && (ecu==null || ecu.getToId()!=p.tx)) {
+                error="No matching ECU";
+            } else {
+                Frame frame=new Frame(p.rx,0,ecu,p.prefix,null);
+                Message reply=p.passive()?requestFreeFrame(frame):requestIsoTpFrame(frame);
+                if (reply.isError() && reply.getErrorKind()!=Message.ERROR_UNSUPPORTED)
+                    error=reply.getErrorKind()==Message.ERROR_TIMEOUT?"Timeout": "Transport error "+reply.getError();
+                else raw=reply.getOriginalPayload();
+            }
+        } catch (RuntimeException ex) {
+            error="Read failed "+ex.getClass().getSimpleName();
+            MainActivity.debug("Fluence recorder "+ex);
+        }
+        FluenceRecorder.accept(ticket,raw,error,(System.nanoTime()-start)/1000000L);
     }
 
     private void runProbe(ProbeJob job) {

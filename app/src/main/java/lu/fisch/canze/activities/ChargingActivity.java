@@ -51,6 +51,10 @@ public class ChargingActivity extends CanzeActivity implements FieldListener, De
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_charging);
+        if (MainActivity.car == MainActivity.CAR_FLUENCE) {
+            TextView inputLabel = findViewById(R.id.chargingInputLabel);
+            if (inputLabel != null) inputLabel.setText("Pilot current (A)");
+        }
         animateEntrance();
     }
 
@@ -87,7 +91,9 @@ public class ChargingActivity extends CanzeActivity implements FieldListener, De
             addField(SID_AvChargingPower, 5000, R.id.textAvChPwr);
             addField(SID_HvTemp, 5000, R.id.textHvTemp);
         } else { // FluKan
-            addField(SID_HvTempFluKan, 5000);
+            if (MainActivity.car == MainActivity.CAR_FLUENCE)
+                addField(SID_HvTemp, 5000, R.id.textHvTemp);
+            else addField(SID_HvTempFluKan, 5000);
             addField(SID_ACPilot, 5000, R.id.textAvChPwr);
         }
     }
@@ -163,6 +169,11 @@ public class ChargingActivity extends CanzeActivity implements FieldListener, De
                         tv = findViewById(R.id.textAvChPwr);
                         spinnerId = R.id.spinnerAvChPwr;
                         containerId = R.id.containerAvChPwr;
+                        if (MainActivity.car == MainActivity.CAR_FLUENCE && field.getValue() >= 63) {
+                            avChPwr = Double.NaN;
+                            if (tv != null) tv.setText("---");
+                            tv = null;
+                        }
                         break;
                 }
 

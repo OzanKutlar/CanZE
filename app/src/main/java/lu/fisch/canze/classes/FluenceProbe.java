@@ -82,6 +82,7 @@ public enum FluenceProbe {
 
     private String format(int v) {
         switch(this) {
+            case EVSE: case PWM: return "Raw "+v+" (scale unverified)";
             case FIRST: case SECOND: case CLOCK:
                 return v<1440 ? String.format(Locale.US,"%02d:%02d (%d min)",v/60,v%60,v)
                         : "out of range ("+v+" min)";

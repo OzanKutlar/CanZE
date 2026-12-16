@@ -178,7 +178,8 @@ public class MainActivity extends AppCompatActivity implements FieldListener /*,
 
     public static int car = CAR_NONE;
 
-    private static boolean isDriving = false;
+    private static volatile boolean isDriving = false;
+    public static boolean vehicleMoving() { return isDriving; }
 
     public static boolean milesMode = false;
     public static int toastLevel = 1;
@@ -836,6 +837,7 @@ public class MainActivity extends AppCompatActivity implements FieldListener /*,
     @Override
     protected void onDestroy() {
         debug("MainActivity: onDestroy");
+        if (instance==this) lu.fisch.canze.classes.FluenceRecorder.stop("CanZE closed");
 
         dataLogger.destroy(); // clean up
         cleanUpHandler.removeCallbacks(cleanUpTask);

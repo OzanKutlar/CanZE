@@ -150,6 +150,7 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="top|start"
                     android:layout_margin="12dp"
+                    android:id="@+id/chudCoverage"
                     android:text="@string/charging_hud_label_energy"
                     android:textColor="#607D8B"
                     android:textSize="14sp" />

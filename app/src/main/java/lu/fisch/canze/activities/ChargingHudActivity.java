@@ -36,6 +36,7 @@ import lu.fisch.canze.R;
 import lu.fisch.canze.actors.Field;
 import lu.fisch.canze.actors.Fields;
 import lu.fisch.canze.bluetooth.BluetoothManager;
+import lu.fisch.canze.classes.FluenceRecorder;
 import lu.fisch.canze.classes.ChargeSession;
 import lu.fisch.canze.devices.Device;
 import lu.fisch.canze.interfaces.DebugListener;
@@ -69,7 +70,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
     private static final String[] SIBLING_SIDS = {SID_TIME_TO_FULL};
     private static final int POWER_INTERVAL_MS = 2000;
     private static final int PLUG_INTERVAL_MS = 2000;
-    private static final String PREFS_NAME = "lu.fisch.canze.charging_hud";
+
 
     // ------------------------------------------------------------------ values
 
@@ -157,7 +158,8 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
     private TextView socView;
     private TextView powerView;
     private TextView timeView;
-    private TextView energyView;
+    private TextView energyView, coverageView;
+    private long shownCoverage = -1;
     private TextView ttfView;
     private HoldProgressFrame timePanel;
     private View demoButton;
@@ -186,9 +188,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideActionBar();
         initSamples();
-        ChargeSession session = new ChargeSession(getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
-        session.load(System.currentTimeMillis());
-        realSession = session;
+        realSession = FluenceRecorder.session(this);
         bindViews();
         wireControls();
         watchLayout();
@@ -207,7 +207,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
         uiHandler.removeCallbacks(tickTask);
         uiHandler.removeCallbacks(fitTask);
         detachSiblingListeners();
-        if (realSession != null) realSession.breakSampling();
+        if (realSession != null && !FluenceRecorder.active()) realSession.breakSampling();
         saveRealSession(System.currentTimeMillis());
         super.onPause();
     }
@@ -256,6 +256,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
         powerView = findViewById(R.id.chudPower);
         timeView = findViewById(R.id.chudTime);
         energyView = findViewById(R.id.chudEnergy);
+        coverageView = findViewById(R.id.chudCoverage);
         ttfView = findViewById(R.id.chudTimeToFull);
         timePanel = findViewById(R.id.chudTimePanel);
         demoButton = findViewById(R.id.chudDemoButton);
@@ -411,7 +412,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
         } else if (SID_DC_POWER.equalsIgnoreCase(sid)) {
             powerTenths = toTenths(value);
             powerUpdatedNanos = nowNanos;
-            if (plugState != PLUG_OUT) session.onPower(value, nowMs);
+            if (plugState != PLUG_OUT && !FluenceRecorder.active()) session.onPower(value, nowMs);
         } else if (SID_PLUG.equalsIgnoreCase(sid)) {
             onPlug(value >= 0.5, nowMs, session);
         } else if (SID_TIME_TO_FULL.equalsIgnoreCase(sid)) {
@@ -427,6 +428,7 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
     private void onPlug(boolean connected, long nowMs, ChargeSession session) {
         int previous = plugState;
         plugState = connected ? PLUG_IN : PLUG_OUT;
+        if (FluenceRecorder.active()) return;
         if (!connected) session.breakSampling();
         if (previous == PLUG_OUT && connected) {
             session.reset(nowMs);
@@ -526,6 +528,11 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
     }
 
     private void renderEnergy(ChargeSession session, long nowMs) {
+        long seconds = session.coverageMs() / 1000L;
+        if (coverageView != null && seconds != shownCoverage) {
+            shownCoverage = seconds;
+            coverageView.setText(String.format(java.util.Locale.US, "kWh • %d:%02d sampled", seconds/60, seconds%60));
+        }
         long thousandths = Math.round(Math.max(0.0, session.getEnergyKwh(nowMs)) * 1000.0);
         if (thousandths == shownEnergy) return;
         shownEnergy = thousandths;

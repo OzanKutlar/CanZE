@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import lu.fisch.canze.bluetooth.BluetoothManager;
+import lu.fisch.canze.classes.FluenceRecorder;
 import lu.fisch.canze.classes.FluenceCapture;
 import lu.fisch.canze.classes.FluenceProbe;
 import lu.fisch.canze.devices.Device;
@@ -24,7 +25,17 @@ public final class VehicleControlsActivity extends CanzeActivity {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private CheckBox demo;
     private Spinner steps;
-    private Button scan, share;
+    private Button scan, share, record;
+    private TextView runInfo;
+    private boolean exporting;
+    private final Handler refresh=new Handler(Looper.getMainLooper());
+    private final Runnable tick=new Runnable() {
+        public void run() {
+            if (record==null) return;
+            controls(capture!=null);
+            if (FluenceRecorder.active()) refresh.postDelayed(this,1000);
+        }
+    };
     private TextView status, results;
     private Device device;
     private Device.ProbeJob pending;
@@ -43,12 +54,33 @@ public final class VehicleControlsActivity extends CanzeActivity {
         int pad=(int)(16*getResources().getDisplayMetrics().density);
         panel.setPadding(pad,pad,pad,pad);
         TextView hint=new TextView(this);
-        hint.setText("Fluence Z.E.  •  Read only\nPark first. Make the selected change in the car, then capture. ◆ marks changes since the last capture.");
+        hint.setText("Fluence Z.E.  •  Read only\nPark first. Record up to 30 min across CanZE screens. After each dashboard change select its label and tap Mark. Hold each setting for 15 s. Stop before leaving.");
         panel.addView(hint);
         demo=new CheckBox(this);
         demo.setText("Demo • simulated responses");
-        demo.setChecked(MainActivity.device==null || BluetoothManager.getInstance().isDummyMode());
+        demo.setChecked(!FluenceRecorder.active() && !FluenceRecorder.hasReport(this)
+                && (MainActivity.device==null || BluetoothManager.getInstance().isDummyMode()));
         panel.addView(demo);
+        record=new Button(this);
+        record.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (FluenceRecorder.active()) {
+                    FluenceRecorder.stop("Stopped");
+                } else {
+                    device=MainActivity.device;
+                    if (!ready() || !MainActivity.isSafe() || MainActivity.vehicleMoving()) {
+                        status.setText("Park, select Fluence and wait for a live adapter.");
+                        return;
+                    }
+                    steps.setSelection(0);
+                    FluenceRecorder.start(VehicleControlsActivity.this);
+                }
+                status.setText(historyLabel());
+                refresh.removeCallbacks(tick);
+                tick.run();
+            }
+        });
+        panel.addView(record);
         steps=new Spinner(this);
         ArrayAdapter<String> options=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,FluenceCapture.STEPS);
         options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -65,6 +97,10 @@ public final class VehicleControlsActivity extends CanzeActivity {
         status=new TextView(this);
         status.setTextSize(15);
         panel.addView(status);
+        runInfo=new TextView(this);
+        runInfo.setTextSize(15);
+        runInfo.setPadding(0,pad,0,0);
+        panel.addView(runInfo);
         results=new TextView(this);
         results.setTextSize(16);
         results.setTextIsSelectable(true);
@@ -78,7 +114,13 @@ public final class VehicleControlsActivity extends CanzeActivity {
         });
         scan.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                if (capture==null) startCapture(); else cancel("Cancelled");
+                if (FluenceRecorder.active()) {
+                    int selected=steps.getSelectedItemPosition();
+                    if (selected<0) return;
+                    FluenceRecorder.mark(FluenceCapture.STEPS[selected]);
+                    status.setText("Marked • "+FluenceCapture.STEPS[selected]);
+                    steps.setSelection(Math.min(selected+1,FluenceCapture.STEPS.length-1));
+                } else if (capture==null) startCapture(); else cancel("Cancelled");
             }
         });
         share.setOnClickListener(new View.OnClickListener() {
@@ -104,11 +146,19 @@ public final class VehicleControlsActivity extends CanzeActivity {
     }
 
     private void controls(boolean busy) {
-        scan.setKeepScreenOn(busy);
-        demo.setEnabled(!busy);
-        steps.setEnabled(!busy);
-        share.setEnabled(!busy && count>0);
-        scan.setText(busy?"Cancel":"Capture");
+        boolean live=FluenceRecorder.active();
+        scan.setKeepScreenOn(busy || live);
+        demo.setEnabled(!busy && !live && !exporting);
+        steps.setEnabled(!busy && !exporting);
+        record.setVisibility(demo.isChecked()?View.GONE:View.VISIBLE);
+        record.setEnabled(!busy && !exporting);
+        record.setText(live?"Stop recording":"Record visit");
+        scan.setEnabled(!exporting);
+        share.setEnabled(!busy && !live && !exporting &&
+                (count>0 || (!demo.isChecked() && FluenceRecorder.hasReport(this))));
+        scan.setText(live?"Mark":busy?"Cancel":"Capture");
+        results.setVisibility(live?View.GONE:View.VISIBLE);
+        runInfo.setText(demo.isChecked()?"":FluenceRecorder.summary());
     }
 
     private boolean ready() {
@@ -198,7 +248,14 @@ public final class VehicleControlsActivity extends CanzeActivity {
         results.setText(count==0?"":FluenceCapture.summary(row(count-1)));
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        refresh.removeCallbacks(tick);
+        tick.run();
+    }
+
     @Override protected void onPause() {
+        refresh.removeCallbacks(tick);
         if (capture!=null) cancel("Paused");
         super.onPause();
     }
@@ -207,7 +264,9 @@ public final class VehicleControlsActivity extends CanzeActivity {
         final StringBuilder text=new StringBuilder(FluenceCapture.HEADER);
         for (int i=Math.max(count-HISTORY,0);i<count;i++) text.append(row(i));
         final String name=demo.isChecked()?"Fluence-DEMO.tsv":"Fluence-LIVE.tsv";
-        share.setEnabled(false);
+        final boolean includeVisits=!demo.isChecked();
+        exporting=true;
+        controls(false);
         new Thread(new Runnable() {
             public void run() {
                 try {
@@ -215,14 +274,18 @@ public final class VehicleControlsActivity extends CanzeActivity {
                     if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create report directory");
                     File report=new File(dir,name);
                     FileOutputStream out=new FileOutputStream(report);
-                    try { out.write(text.toString().getBytes("UTF-8")); }
+                    try {
+                        out.write(text.toString().getBytes("UTF-8"));
+                        if (includeVisits) FluenceRecorder.copyReports(VehicleControlsActivity.this,out);
+                    }
                     finally { out.close(); }
                     final Uri uri=FileProvider.getUriForFile(VehicleControlsActivity.this,
                             getPackageName()+".fluence.reports",report);
                     runOnUiThread(new Runnable() {
                         public void run() {
                             if (isFinishing() || capture!=null) return;
-                            share.setEnabled(count>0);
+                            exporting=false;
+                            controls(false);
                             Intent send=new Intent(Intent.ACTION_SEND).setType("text/tab-separated-values")
                                     .putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             try { startActivity(Intent.createChooser(send,"Share "+name)); }
@@ -233,7 +296,8 @@ public final class VehicleControlsActivity extends CanzeActivity {
                     runOnUiThread(new Runnable() {
                         public void run() {
                             if (isFinishing() || capture!=null) return;
-                            share.setEnabled(count>0);
+                            exporting=false;
+                            controls(false);
                             status.setText("Export failed. "+ex.getMessage());
                         }
                     });
