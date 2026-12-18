@@ -27,7 +27,7 @@ public class FluencePhaseOneTest {
 
     @Test public void scalingAndBits() {
         assertTrue(PHASE.decode("62503c0d80","").endsWith("16 A"));
-        assertTrue(EVSE.decode("62310913","").contains("Raw 19"));
+        assertTrue(EVSE.decode("62310913","").contains("19 A advertised"));
         assertTrue(PWM.decode("62313953","").contains("Raw 83"));
         assertTrue(INPUT.decode("62fff10c","").endsWith("16 A"));
         assertTrue(HEAT.decode("6234a8fa","").contains("3 relays"));

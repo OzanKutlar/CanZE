@@ -220,10 +220,36 @@
 ,7bb,88,95,1,0,0,,2107,6107,e2,Cell 10 Balancing switch
 ,7bb,96,102,1,0,0,,2107,6107,e2,Cell 11 Balancing switch
 ,7bb,104,111,1,0,0,,2107,6107,e2,Cell 12 Balancing switch
-,7bb,32,39,1,0,0,°C,2104,6104,105,Cell 1 Balancing switch
-,7bb,56,63,1,0,0,°C,2104,6104,105,Cell 2 Balancing switch
-,7bb,80,87,1,0,0,°C,2104,6104,105,Cell 3 Balancing switch
-,7bb,104,111,1,0,0,°C,2104,6104,105,Cell 4 Balancing switch
+,7bb,32,39,1,40,0,°C,2104,6104,1,Fluence sensor 1
+,7bb,56,63,1,40,0,°C,2104,6104,1,Fluence sensor 2
+,7bb,80,87,1,40,0,°C,2104,6104,1,Fluence sensor 3
+,7bb,104,111,1,40,0,°C,2104,6104,1,Fluence sensor 4
+,7bb,128,135,1,40,0,°C,2104,6104,1,Fluence sensor 5
+,7bb,152,159,1,40,0,°C,2104,6104,1,Fluence sensor 6
+,7bb,176,183,1,40,0,°C,2104,6104,1,Fluence sensor 7
+,7bb,200,207,1,40,0,°C,2104,6104,1,Fluence sensor 8
+,7bb,224,231,1,40,0,°C,2104,6104,1,Fluence sensor 9
+,7bb,248,255,1,40,0,°C,2104,6104,1,Fluence sensor 10
+,7bb,272,279,1,40,0,°C,2104,6104,1,Fluence sensor 11
+,7bb,296,303,1,40,0,°C,2104,6104,1,Fluence sensor 12
+,7bb,320,327,1,40,0,°C,2104,6104,1,Fluence sensor 13
+,7bb,344,351,1,40,0,°C,2104,6104,1,Fluence sensor 14
+,7bb,368,375,1,40,0,°C,2104,6104,1,Fluence sensor 15
+,7bb,392,399,1,40,0,°C,2104,6104,1,Fluence sensor 16
+,7bb,416,423,1,40,0,°C,2104,6104,1,Fluence sensor 17
+,7bb,440,447,1,40,0,°C,2104,6104,1,Fluence sensor 18
+,7bb,464,471,1,40,0,°C,2104,6104,1,Fluence sensor 19
+,7bb,488,495,1,40,0,°C,2104,6104,1,Fluence sensor 20
+,7bb,512,519,1,40,0,°C,2104,6104,1,Fluence sensor 21
+,7bb,536,543,1,40,0,°C,2104,6104,1,Fluence sensor 22
+,7bb,560,567,1,40,0,°C,2104,6104,1,Fluence sensor 23
+,7bb,584,591,1,40,0,°C,2104,6104,1,Fluence sensor 24
+,7bb,592,599,1,40,0,°C,2104,6104,1,Fluence minimum
+,7bb,608,615,1,40,0,°C,2104,6104,1,Fluence maximum
+,7bb,32,39,1,0,0,°C,2104,6104,104,Cell 1 Balancing switch
+,7bb,56,63,1,0,0,°C,2104,6104,104,Cell 2 Balancing switch
+,7bb,80,87,1,0,0,°C,2104,6104,104,Cell 3 Balancing switch
+,7bb,104,111,1,0,0,°C,2104,6104,104,Cell 4 Balancing switch
 ,7bb,16,31,0.001,0,3,V,2141,6141,ff,Cell 01 V
 ,7bb,32,47,0.001,0,3,V,2141,6141,ff,Cell 02 V
 ,7bb,48,63,0.001,0,3,V,2141,6141,ff,Cell 03 V

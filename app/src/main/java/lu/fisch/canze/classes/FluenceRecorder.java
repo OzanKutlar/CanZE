@@ -27,7 +27,13 @@ public final class FluenceRecorder {
         return energy;
     }
 
-    public static synchronized void start(Context context) {
+    public static synchronized long delayMs() { return run==null?100:run.backoffMs(); }
+    public static synchronized int modeIndex() { return run==null?0:run.mode.ordinal(); }
+    public static synchronized String cooling() {
+        return active()?run.cooling(SystemClock.elapsedRealtime()):"";
+    }
+
+    public static synchronized void start(Context context,FluenceRun.Mode mode) {
         if (run!=null) return;
         log=new File(context.getFilesDir(),FILE);
         try {
@@ -38,9 +44,9 @@ public final class FluenceRecorder {
             last=SystemClock.elapsedRealtime();
             until=last+LIMIT;
             generation++;
-            run=new FluenceRun(session(context),last);
+            run=new FluenceRun(session(context),last,mode);
             note="";
-            write(run.event(System.currentTimeMillis(),"START v1.5 / timestamps at read start / candidate scales unverified"));
+            write(run.event(System.currentTimeMillis(),"START v1.6 / "+mode+" / read start timestamps / candidate scaling / PF=1 estimates only"));
         } catch (IOException ex) {
             note="Cannot start recording. "+ex.getMessage();
             run=null;
@@ -63,7 +69,7 @@ public final class FluenceRecorder {
         if (run==null) return;
         energy.breakSampling();
         energy.save();
-        note=reason+" • "+run.totals(SystemClock.elapsedRealtime());
+        note=reason+" • "+run.mode+" • "+run.totals(SystemClock.elapsedRealtime());
         write(run.event(System.currentTimeMillis(),note));
         run=null;
     }

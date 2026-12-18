@@ -43,7 +43,11 @@ public final class ChargeSession {
     private double powerKw;
     private double energyKwh;
     private long lastMs = -1;
-    private long covered;
+    private long covered, interpolatedMs;
+    private double interpolatedKwh;
+    private long cadence=4000;
+    public synchronized long interpolatedMs() { return interpolatedMs; }
+    public synchronized double interpolatedKwh() { return interpolatedKwh; }
     public synchronized long coverageMs() { return covered; }
 
     public ChargeSession(SharedPreferences prefs) {
@@ -58,6 +62,9 @@ public final class ChargeSession {
         }
         try {
             startMs = prefs.getLong(KEY_START, nowMs);
+            interpolatedMs=prefs.getLong("chargeSession.interpolatedMs",0);
+            interpolatedKwh=readDouble("chargeSession.interpolatedKwh",0);
+            cadence=4000;
             covered = prefs.getLong("chargeSession.coverage",0);
             energyKwh = readDouble(KEY_ENERGY, 0.0);
             lastMs = -1;
@@ -70,14 +77,17 @@ public final class ChargeSession {
     }
 
     private void sanitise(long nowMs) {
-        if (startMs <= 0L || startMs > nowMs || Double.isNaN(energyKwh)
+        if (interpolatedMs<0 || covered<0 || Double.isNaN(interpolatedKwh)
+                || Double.isInfinite(interpolatedKwh) || interpolatedKwh<0 || startMs <= 0L || startMs > nowMs || Double.isNaN(energyKwh)
                 || Double.isInfinite(energyKwh) || energyKwh < 0) reset(nowMs);
     }
 
     /** Starts a fresh session at nowMs and persists it. */
     public synchronized void reset(long nowMs) {
         startMs = nowMs;
-        covered = 0;
+        covered = interpolatedMs = 0;
+        interpolatedKwh = 0;
+        cadence = 4000;
         energyKwh = 0;
         lastMs = -1;
         save();
@@ -102,6 +112,27 @@ public final class ChargeSession {
         powerKw = kw;
     }
 
+    /** Recorder only. Integrate between two valid observations. Keep longer
+     * intervals separate and cap the adaptive window even on a very slow link. */
+    public synchronized void visitPower(double kw,long nowMs) {
+        if (nowMs<startMs || !isValidPower(kw)) { breakSampling(); return; }
+        long gap=nowMs-lastMs;
+        long maxGap=Math.min(18000,Math.max(10000,3*cadence));
+        if (lastMs>=0 && gap>0 && gap<=maxGap) {
+            double kwh=(powerKw+kw)*0.5*gap/MS_PER_HOUR;
+            if (gap<=MAX_GAP_MS) {
+                energyKwh+=kwh;
+                covered+=gap;
+            } else {
+                interpolatedKwh+=kwh;
+                interpolatedMs+=gap;
+            }
+            cadence=(3*cadence+gap)/4;
+        }
+        lastMs=nowMs;
+        powerKw=kw;
+    }
+
     public synchronized void breakSampling() {
         lastMs = -1;
     }
@@ -112,13 +143,15 @@ public final class ChargeSession {
 
     /** No extrapolation beyond the last observed sample. */
     public synchronized double getEnergyKwh(long nowMs) {
-        return energyKwh;
+        return energyKwh+interpolatedKwh;
     }
 
     /** Persists the session; a no-op for in-memory sessions. */
     public synchronized void save() {
         if (prefs == null) return;
         SharedPreferences.Editor editor = prefs.edit()
+                .putLong("chargeSession.interpolatedMs",interpolatedMs)
+                .putLong("chargeSession.interpolatedKwh",Double.doubleToRawLongBits(interpolatedKwh))
                 .putLong("chargeSession.coverage",covered)
                 .putLong(KEY_START, startMs)
                 .putLong(KEY_ENERGY, Double.doubleToRawLongBits(energyKwh));

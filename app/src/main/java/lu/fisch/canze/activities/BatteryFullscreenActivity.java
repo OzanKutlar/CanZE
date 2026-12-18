@@ -134,7 +134,8 @@ public class BatteryFullscreenActivity extends CanzeActivity implements FieldLis
     protected void initListeners() {
         addField(SID_SOC, Device.INTERVAL_ASAPFAST);
         addField(SID_PLUG, PLUG_INTERVAL_MS);
-        attachSiblingListener();
+        if (MainActivity.car==MainActivity.CAR_FLUENCE) addField("800.6103.24",2500);
+        else attachSiblingListener();
     }
 
     /** 42e.56 shares frame 42E with the SoC, so it arrives with every fast packet. */
@@ -169,7 +170,7 @@ public class BatteryFullscreenActivity extends CanzeActivity implements FieldLis
             view.submitSoc(value);
         } else if (SID_PLUG.equalsIgnoreCase(sid)) {
             view.setPlugConnected(value >= 0.5);
-        } else if (SID_CHARGING_POWER.equalsIgnoreCase(sid)) {
+        } else if (SID_CHARGING_POWER.equalsIgnoreCase(sid) || "800.6103.24".equalsIgnoreCase(sid)) {
             view.setCharging(value > CHARGING_THRESHOLD_KW);
         }
     }

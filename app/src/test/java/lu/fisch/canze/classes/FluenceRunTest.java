@@ -26,20 +26,21 @@ public class FluenceRunTest {
                 assertFalse(f.isIsoTp());
                 assertEquals("",f.getRequestId());
             } else {
-                assertTrue(p.request.matches("22[0-9A-F]{4}|2104"));
+                assertTrue(p.request.matches("22[0-9A-F]{4}|2104|2180"));
                 assertEquals(p.request,f.getRequestId());
             }
         }
     }
 
     @Test public void replaysObservedChargerFieldsWithoutBadUnits() {
-        assertTrue(sample(BCB_LIMIT,"62310913",1100).contains("Raw 19"));
+        assertTrue(sample(BCB_LIMIT,"62310913",1100).contains("19.00 A advertised"));
         assertTrue(sample(BCB_PWM,"62313953",1200).contains("Raw 83"));
         assertTrue(sample(PELTIER,"7F2212",1300).contains("NRC 12"));
-        assertTrue(sample(BCB_LIMIT,"62310900",1400).contains("Was Raw 19"));
+        assertTrue(sample(BCB_LIMIT,"62310900",1400).contains("Was 19.00 A advertised"));
     }
 
     @Test public void decodesBothScheduleLayoutsAndMarkers() {
+        run=new FluenceRun(hud,1000,FluenceRun.Mode.CLIMATE);
         run.mark("07:00");
         assertEquals(CLUSTER,run.next());
         assertEquals(TIMERS,run.next());
@@ -54,9 +55,12 @@ public class FluenceRunTest {
     }
 
     @Test public void temperatureCandidatesAndTruncation() {
-        assertTrue(sample(LBC,"610400003F000041000041000042",1200).contains("63/23  65/25  65/25  66/26"));
+        assertNull(LBC.payload("610400003F000041000041000042"));
+        assertTrue(sample(LBC,"610408D53C08A23D08983D08913D08B13C08D83B08BF3C088F3D086C3E086D3E08883D08B83C086E3E083340082240081F4008314008673E086C3E083A3F08144008124108383F085C3F3B3E41",1200).contains("19 / 22 / 25 C / spread 6 C"));
         assertTrue(sample(TEMP,"62200141",1300).contains("25.00 C"));
-        assertTrue(sample(PACK,"0000000000082000",1400).contains("pack 25.00 C"));
+        String pack=sample(PACK,"59EAD85E8530007B",1400);
+        assertTrue(pack.contains("pilot 19.00 A"));
+        assertFalse(pack.contains("-40") || pack.contains(" kW"));
         assertNull(PACK.payload("0012"));
         assertNull(PACK.payload("000102030405060708"));
         assertNull(LBC.payload("6104000000"));
@@ -106,13 +110,14 @@ public class FluenceRunTest {
 
     @Test public void rotationCoversAllSignalsAndPreservesTsvColumns() {
         Set<FluenceSignal> found=new HashSet<FluenceSignal>();
-        for (int i=0;i<60;i++) {
+        run=new FluenceRun(hud,1000,FluenceRun.Mode.ALL);
+        for (int i=0;i<44;i++) {
             FluenceSignal p=run.next();
             found.add(p);
-            assertEquals(10,run.accept(p,"","Bad\nreply\tdata",1100+i,1100+i,1).trim().split("\t").length);
+            assertEquals(10,run.accept(p,"","Bad\nreply\tdata",1100+i*1000L,1100+i*1000L,1).trim().split("\t").length);
         }
         assertEquals(values().length,found.size());
-        assertTrue(run.display(2000).contains("cycles completed  1"));
+        assertTrue(run.display(46000).contains("rotations  1"));
         assertEquals(10,run.event(5000,"STOP").split("\t",-1).length);
     }
 }

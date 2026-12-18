@@ -92,7 +92,7 @@ public class ChargingActivity extends CanzeActivity implements FieldListener, De
             addField(SID_HvTemp, 5000, R.id.textHvTemp);
         } else { // FluKan
             if (MainActivity.car == MainActivity.CAR_FLUENCE)
-                addField(SID_HvTemp, 5000, R.id.textHvTemp);
+                addField("7ec.622001.24", 5000, R.id.textHvTemp);
             else addField(SID_HvTempFluKan, 5000);
             addField(SID_ACPilot, 5000, R.id.textAvChPwr);
         }
@@ -128,6 +128,7 @@ public class ChargingActivity extends CanzeActivity implements FieldListener, De
                         tv = findViewById(R.id.textRealSOC);
                         spinnerId = R.id.spinnerRealSOC;
                         break;
+                    case "7ec.622001.24":
                     case SID_HvTemp:
                         tv = findViewById(R.id.textHvTemp);
                         spinnerId = R.id.spinnerHvTemp;

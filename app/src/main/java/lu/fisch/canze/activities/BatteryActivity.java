@@ -66,6 +66,8 @@ public class BatteryActivity extends CanzeActivity implements FieldListener, Deb
     private double cumulativeSocDelta = 0.0;
     private int socDeltaSamples = 0;
 
+    private FluenceHeatmap fluenceGrid;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -85,6 +87,17 @@ public class BatteryActivity extends CanzeActivity implements FieldListener, Deb
             }
         }
 
+        if (MainActivity.car==MainActivity.CAR_FLUENCE) {
+            android.widget.LinearLayout box=findViewById(R.id.containerHeatmap);
+            if (box!=null) {
+                box.removeAllViews();
+                fluenceGrid=new FluenceHeatmap(this);
+                box.addView(fluenceGrid);
+                box.setVisibility(View.VISIBLE);
+                View spinner=findViewById(R.id.spinnerHeatmap);
+                if (spinner!=null) spinner.setVisibility(View.GONE);
+            }
+        }
         animateEntrance();
     }
 
@@ -136,6 +149,10 @@ public class BatteryActivity extends CanzeActivity implements FieldListener, Deb
             addField(SID_Preamble_CellVoltages2 + ((i - 62) * 16), 5000);
         }
 
+        if (fluenceGrid!=null) {
+            addField(FluenceHeatmap.LAST,5000);
+            return;
+        }
         // Register module temperatures
         for (int i = 1; i <= lastTempModule; i++) {
             String sid = SID_Preamble_CompartmentTemperatures + (8 + i * 24);
@@ -145,6 +162,12 @@ public class BatteryActivity extends CanzeActivity implements FieldListener, Deb
 
     @Override
     public void onFieldUpdateEvent(final Field field) {
+        if (fluenceGrid!=null && FluenceHeatmap.LAST.equals(field.getSID())) {
+            runOnUiThread(new Runnable() {
+                public void run() { fluenceGrid.update(); }
+            });
+            return;
+        }
         runOnUiThread(new Runnable() {
             @Override
             public void run() {

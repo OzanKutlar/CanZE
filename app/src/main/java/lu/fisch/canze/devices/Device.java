@@ -165,7 +165,7 @@ public abstract class Device {
                 if (job != null || FluenceRecorder.active()) {
                     if (job != null) runProbe(job);
                     else recordOne();
-                    if (!sleepPoller(100) || !isCurrentPoller(self)) return;
+                    if (!sleepPoller(FluenceRecorder.delayMs()) || !isCurrentPoller(self)) return;
                     // Give normal activity and safety polling a turn between reads.
                     if (!hasWork()) continue;
                 }

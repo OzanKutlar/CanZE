@@ -6,17 +6,49 @@ import static lu.fisch.canze.classes.FluenceSignal.*;
 
 /** One visit. Times passed to this class are monotonic milliseconds, except epoch. */
 public final class FluenceRun {
-    private static final FluenceSignal[] CYCLE={
-        PLUG, PACK, CLUSTER, TIMERS, MAINS, AUX_V, AUX_A, TEMP, LBC, PELTIER,
-        FAN, FAN_HZ, SELECT, DISPLAY, PLUG, PACK, BCB_INPUT, BCB_VOLTS,
-        BCB_LIMIT, BCB_PWM, BCB_CURRENT, BCB_SLOW, BATTERY_12V, PREHEAT,
-        PROGRESS, COOLING_REQUEST, FAN_THRESHOLD, MAINS
+    public enum Mode {
+        CHARGING("Charging priority"), THERMAL("Battery cooling"), CLIMATE("Climate schedules"), ALL("Comprehensive");
+        private final String label;
+        Mode(String label) { this.label=label; }
+        public String toString() { return label; }
+    }
+    private static final FluenceSignal[] CHARGE={
+        BCB_INPUT, BCB_VOLTS, PACK_V, PACK_A, BCB_LIMIT, BCB_PWM, PLUG, PACK,
+        AUX_V, AUX_A, BCB_INPUT, BCB_VOLTS, PACK_V, PACK_A, BCB_SLOW, BCB_CURRENT,
+        PELTIER, FAN, BCB_INPUT, BCB_VOLTS, PACK_V, PACK_A, TEMP, PLUG
     };
+    private static final FluenceSignal[] THERMAL={
+        PLUG, TEMP, LBC, PELTIER, FAN, FAN_HZ, PACK_V, PACK_A,
+        AUX_V, AUX_A, COOLING_REQUEST, FAN_THRESHOLD, BATTERY_12V, PACK_V, PACK_A
+    };
+    private static final FluenceSignal[] CLIMATE={CLUSTER,SELECT,DISPLAY,PREHEAT,CLUSTER,SELECT,PROGRESS,TIMERS};
+    private static final FluenceSignal[] EXTRA={BCB_ID,BCB_BOOT,BCB_SWITCH,BCB_MAX,BCB_MIN,
+        BCB_POWER,LBC,FAN_HZ,CLUSTER,COOLING_REQUEST,BATTERY_12V,FAN_THRESHOLD};
+    private static final FluenceSignal[] ALL={
+        BCB_INPUT,BCB_VOLTS,PACK_V,PACK_A,PLUG,PACK,BCB_LIMIT,BCB_PWM,
+        AUX_V,AUX_A,PACK_V,PACK_A,BCB_SLOW,BCB_CURRENT,TEMP,LBC,
+        BCB_INPUT,BCB_VOLTS,PACK_V,PACK_A,PELTIER,FAN,FAN_HZ,COOLING_REQUEST,
+        CLUSTER,TIMERS,SELECT,DISPLAY,PACK_V,PACK_A,PREHEAT,PROGRESS,MAINS,PLUG,
+        BCB_ID,BCB_BOOT,BCB_SWITCH,BCB_MAX,PACK_V,PACK_A,BCB_MIN,BCB_POWER,BATTERY_12V,FAN_THRESHOLD
+    };
+    private final FluenceSignal[] cycle;
+    public final Mode mode;
+    private final ChargeComparison comparison=new ChargeComparison();
+    private final EnumMap<FluenceSignal,Long> retry=new EnumMap<FluenceSignal,Long>(FluenceSignal.class);
+    private long latest, pilotAt=-100000;
+    private int extra;
+    private boolean inserted;
+    private boolean pilot;
+    private int failed;
     private final EnumMap<FluenceSignal,String> last=new EnumMap<FluenceSignal,String>(FluenceSignal.class);
     private final EnumMap<FluenceSignal,Long> seen=new EnumMap<FluenceSignal,Long>(FluenceSignal.class);
     private final ChargeSession hud;
     private final ChargeSession observed=new ChargeSession(null);
-    private int pos, focus, index, received, attempts;
+    private int pos, focus, received, attempts;
+    // A bounded reconstruction of positive pack power, even when the ELM missed
+    // plug confirmation. Independent of HUD energy, never added to its total.
+    private double positiveKwh, previousPositive;
+    private long positiveAt=-1, positiveTime;
     private int complete;
     private double volts=Double.NaN, lowV=Double.NaN, dc=Double.NaN, aux=Double.NaN;
     private long vAt, lowAt, dcAt, auxAt, pluggedAt=-60001;
@@ -25,6 +57,14 @@ public final class FluenceRun {
     private final long start;
 
     public FluenceRun(ChargeSession session,long now) {
+        this(session,now,Mode.CHARGING);
+    }
+
+    public FluenceRun(ChargeSession session,long now,Mode selected) {
+        mode=selected;
+        cycle=mode==Mode.THERMAL?THERMAL:mode==Mode.CLIMATE?CLIMATE:mode==Mode.ALL?ALL:CHARGE;
+        latest=now;
+        focus=FOCUS.length;
         hud=session;
         start=now;
         observed.reset(now);
@@ -34,23 +74,37 @@ public final class FluenceRun {
     public void mark(String label) {
         stage=label;
         volts=lowV=Double.NaN;
-        focus=0;
-        index=0;
+        comparison.clearPairs();
+        if (mode==Mode.CLIMATE || mode==Mode.ALL) focus=0;
+        else pos=0;
     }
 
     private static final FluenceSignal[] FOCUS={CLUSTER,TIMERS,SELECT,DISPLAY};
     /** First reads after a marker prioritize the two candidate clock broadcasts. */
     public FluenceSignal next() {
         if (focus<FOCUS.length) return FOCUS[focus++];
-        int part=index++%4;
-        if (part==0) return PACK_V;
-        if (part==1) return PACK_A;
-        return CYCLE[pos++%CYCLE.length];
+        // Rotate extra diagnostics through short pauses between complete power pairs.
+        for (int n=0;n<cycle.length+8;n++) {
+            FluenceSignal p;
+            if (mode==Mode.CHARGING && (pos==8 || pos==16 || pos==cycle.length) && !inserted) {
+                p=EXTRA[extra%EXTRA.length];
+                inserted=true;
+                extra++;
+            } else {
+                if (pos==cycle.length) pos=0;
+                p=cycle[pos++];
+                inserted=false;
+                if (pos==cycle.length) complete++;
+            }
+            Long until=retry.get(p);
+            if (until==null || latest>=until) return p;
+        }
+        return mode==Mode.CLIMATE?CLUSTER:PLUG;
     }
 
     public String accept(FluenceSignal signal,String raw,String error,long now,long epoch,long duration) {
         attempts++;
-        complete=pos/CYCLE.length;
+        latest=now;
         byte[] bytes=error.length()==0?signal.payload(raw):null;
         String result;
         if (bytes!=null) {
@@ -61,28 +115,62 @@ public final class FluenceRun {
             result="ECU refusal NRC "+raw.substring(4);
         else result="Invalid or short reply";
         double value=signal.value(bytes);
+        if (bytes!=null) {
+            failed=0;
+            retry.remove(signal);
+            if (signal==BCB_ID || signal==BCB_BOOT) retry.put(signal,Long.MAX_VALUE);
+        } else {
+            failed++;
+            if (result.startsWith("ECU refusal NRC 12") || result.startsWith("ECU refusal NRC 31"))
+                retry.put(signal,now+120000);
+            else if (signal!=PLUG && signal!=PACK_V && signal!=PACK_A)
+                retry.put(signal,now+5000);
+        }
+        comparison.input(signal,value,now);
         switch (signal) {
+            case PACK:
+                if (!Double.isNaN(value)) {
+                    pilot=value>0;
+                    pilotAt=now;
+                }
+                break;
             case PACK_V: volts=value; vAt=now; break;
             case PACK_A:
                 dc=now-vAt<=3000?volts*value/1000.0:Double.NaN;
                 dcAt=now;
                 volts=Double.NaN;
                 boolean freshPlug=plugged && now-pluggedAt<=60000;
-                if (freshPlug && !Double.isNaN(dc) && dc>=0 && dc<=5) {
-                    observed.onPower(dc,now);
-                    hud.onPower(dc,epoch);
+                boolean verified=freshPlug || comparison.acActive(now)
+                        || (plugged && pilot && now-pilotAt<=45000 && now-pluggedAt<=150000);
+                if (!Double.isNaN(dc)) {
+                    if (dc>0 && dc<=5 && (plugged || comparison.acActive(now))) {
+                        long gap=now-positiveAt;
+                        if (positiveAt>=0 && gap>0 && gap<=18000) {
+                            positiveKwh+=(dc+previousPositive)*gap/7200000.0;
+                            positiveTime+=gap;
+                        }
+                        positiveAt=now;
+                        previousPositive=dc;
+                    } else positiveAt=-1;
+                }
+                boolean usable=verified && !Double.isNaN(dc) && dc>0 && dc<=5;
+                if (usable) {
+                    observed.visitPower(dc,now);
+                    hud.visitPower(dc,epoch);
                     hud.save();
-                } else {
+                } else if (!Double.isNaN(dc) || !verified || bytes!=null) {
                     observed.breakSampling();
                     hud.breakSampling();
                 }
-                result+=" / DC "+number(dc)+" kW"+(freshPlug?"":" (plug unconfirmed)");
+                result+=" / DC "+number(dc)+" kW"+(verified?"":" (plug unconfirmed)");
+                result+=comparison.battery(dc,now,usable);
                 break;
             case AUX_V: lowV=value; lowAt=now; break;
             case AUX_A:
                 aux=now-lowAt<=6000?lowV*value:Double.NaN;
                 lowV=Double.NaN;
                 auxAt=now;
+                comparison.auxiliary(aux,now);
                 result+=" / DC/DC output candidate "+number(aux)+" W";
                 break;
             case MAINS:
@@ -95,6 +183,9 @@ public final class FluenceRun {
                     plugged=value==1;
                     pluggedAt=now;
                     if (!plugged) {
+                        comparison.clearPairs();
+                        pilot=false;
+                        positiveAt=-1;
                         observed.breakSampling();
                         hud.breakSampling();
                     }
@@ -122,18 +213,52 @@ public final class FluenceRun {
     }
 
     public String totals(long now) {
-        return String.format(Locale.US,"%d/%d replies · %.4f kWh · %d s sampled / %d s elapsed",
-                received,attempts,observed.getEnergyKwh(now),observed.coverageMs()/1000,(now-start)/1000);
+        double total=observed.getEnergyKwh(now), gap=observed.interpolatedKwh();
+        return String.format(Locale.US,"%d/%d replies • %.4f kWh charge estimate • %d s elapsed / %.4f kWh short intervals (%d s) + %.4f kWh interpolated (%d s)",
+                received,attempts,total,(now-start)/1000,total-gap,observed.coverageMs()/1000,gap,
+                observed.interpolatedMs()/1000)+" / "+comparison.summary()
+                +String.format(Locale.US," / Separate pack estimate including unconfirmed intervals %.4f kWh (%d s)",
+                    positiveKwh, positiveTime/1000);
     }
-    public String display(long now) {
-        StringBuilder s=new StringBuilder(totals(now));
-        s.append("\nFull scan cycles completed  ").append(complete);
-        s.append("\nBattery ").append(number(now-dcAt<=6000?dc:Double.NaN)).append(" kW  •  DC/DC estimate ")
-                .append(number(now-auxAt<=60000?aux:Double.NaN)).append(" W");
-        for (FluenceSignal signal:new FluenceSignal[]{PLUG,PACK,MAINS,TEMP,LBC,PELTIER,FAN,CLUSTER,TIMERS,SELECT,DISPLAY}) {
-            if (last.containsKey(signal)) s.append("\n").append(signal.name()).append(" (")
-                    .append((now-seen.get(signal))/1000).append("s ago)  ").append(last.get(signal));
+
+    private String field(FluenceSignal signal,long now) {
+        if (!last.containsKey(signal)) return "waiting";
+        long age=(now-seen.get(signal))/1000;
+        return last.get(signal)+" ("+age+"s ago)";
+    }
+
+    public String cooling(long now) {
+        StringBuilder b=new StringBuilder();
+        for (FluenceSignal p:new FluenceSignal[]{TEMP,PELTIER,FAN,FAN_HZ,COOLING_REQUEST,LBC}) {
+            String value=field(p,now);
+            if (p==LBC && value.contains(" / sensors")) value=value.substring(0,value.indexOf(" / sensors"));
+            b.append(p.name().replace('_',' ')).append("   ").append(value).append('\n');
         }
+        return b.toString().trim();
+    }
+
+    public String display(long now) {
+        StringBuilder s=new StringBuilder();
+        s.append(mode).append(" • rotations  ").append(complete);
+        if (failed>=3) s.append("\nWaiting for ECU replies");
+        if (mode==Mode.CHARGING || mode==Mode.ALL) {
+            s.append(comparison.collectEnough()?"\nCharging comparison ready":"\nCollecting paired AC and DC readings");
+            s.append("\n").append(comparison.dashboard(now));
+        }
+        if (mode==Mode.CLIMATE || mode==Mode.ALL || last.containsKey(CLUSTER)) {
+            s.append("\n").append(field(CLUSTER,now));
+            if (mode!=Mode.CHARGING) s.append("\n").append(field(SELECT,now));
+        }
+        if (mode==Mode.CLIMATE) {
+            for (FluenceSignal p:new FluenceSignal[]{DISPLAY,PREHEAT,PROGRESS,TIMERS})
+                s.append("\n").append(p.name()).append("  ").append(field(p,now));
+            return s.append("\n").append(received).append("/").append(attempts).append(" replies").toString();
+        }
+        s.append("\n").append(totals(now));
+        for (FluenceSignal p:new FluenceSignal[]{BCB_ID,BCB_BOOT,BCB_MIN,BCB_MAX,BCB_POWER,BCB_SWITCH})
+            if (last.containsKey(p)) s.append("\n").append(p.name()).append("  ").append(field(p,now));
         return s.toString();
     }
+
+    public long backoffMs() { return failed>=4?900:100; }
 }

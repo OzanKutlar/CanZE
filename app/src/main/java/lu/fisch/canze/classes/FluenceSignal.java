@@ -3,13 +3,16 @@ package lu.fisch.canze.classes;
 import java.util.Locale;
 import lu.fisch.canze.actors.BitReader;
 
-/** Phase 1.5 allowlist. Broadcast IDs are receive filters only, never request headers. */
+/** Phase 1.6 allowlist. Broadcast IDs are receive filters only, never request headers. */
 public enum FluenceSignal {
     PACK_V("3203", 2), PACK_A("3204", 2), TEMP("2001", 1),
     AUX_V("3024", 1), AUX_A("3025", 1), BATTERY_12V("2005", 2),
     PELTIER("33FD", 1), FAN("33FE", 1), FAN_HZ("341E", 2),
     FAN_THRESHOLD("3421", 1), COOLING_REQUEST("3392", 1),
-    LBC(0x7BB,0x79B,"04",12),
+    LBC(0x7BB,0x79B,"04",75),
+    BCB_ID(0x793,0x792,"80",20), BCB_BOOT(0x793,0x792,"F180",5),
+    BCB_MIN(0x793,0x792,"3114",1), BCB_MAX(0x793,0x792,"310F",1),
+    BCB_POWER(0x793,0x792,"310D",1), BCB_SWITCH(0x793,0x792,"310C",1),
     BCB_INPUT(0x793,0x792,"3105",1), BCB_VOLTS(0x793,0x792,"310B",1),
     BCB_CURRENT(0x793,0x792,"310E",1), BCB_LIMIT(0x793,0x792,"3109",1),
     BCB_PWM(0x793,0x792,"3139",1), BCB_SLOW(0x793,0x792,"3133",1),
@@ -55,7 +58,7 @@ public enum FluenceSignal {
     public double value(byte[] b) {
         if (b==null) return Double.NaN;
         int x=bits(b,0,bytes==2?15:7);
-        if (!passive() && x==(bytes==2?65535:255)) return Double.NaN;
+        if (!passive() && bytes<=2 && x==(bytes==2?65535:255)) return Double.NaN;
         switch (this) {
             case PACK_V: return range(x*0.5,200,500);
             case PACK_A: return range((x-32768)*0.25,-300,300);
@@ -66,7 +69,12 @@ public enum FluenceSignal {
             case FAN_HZ: return x;
             case PELTIER: case FAN: case COOLING_REQUEST: return x&1;
             case MAINS: return range(bits(b,20,28)*0.1,0,51);
-            case PACK: return range(bits(b,44,50)-40,-40,86);
+            case PACK: return range(bits(b,38,43),0,62);
+            case BCB_INPUT: return x/10.0;
+            case BCB_VOLTS: return x==0?0:range(x+40,80,280);
+            case BCB_LIMIT: return range(x,0,63);
+            case BCB_CURRENT: return x;
+            case LBC: return (b[73]&255)==255?Double.NaN:(b[73]&255)-40;
             case PLUG: return bits(b,2,2);
             default: return Double.NaN;
         }
@@ -88,6 +96,28 @@ public enum FluenceSignal {
         return n==invalid?"n/a":number(n*scale);
     }
 
+    private static String hex(byte[] data,int start,int end) {
+        StringBuilder out=new StringBuilder();
+        for (int i=start;i<end;i++) out.append(String.format(Locale.US,"%02X",data[i]&255));
+        return out.toString();
+    }
+
+    public static String temperatureSummary(byte[] body) {
+        StringBuilder out=new StringBuilder("Min / mean / max ");
+        for (int i=72;i<75;i++) {
+            int v=body[i]&255;
+            out.append(v==255?"n/a":String.valueOf(v-40)).append(i==74?" C":" / ");
+        }
+        if ((body[72]&255)!=255 && (body[74]&255)!=255)
+            out.append(" / spread ").append((body[74]&255)-(body[72]&255)).append(" C");
+        out.append(" / sensors");
+        for (int i=2;i<72;i+=3) {
+            int v=body[i]&255;
+            out.append(' ').append(v==255?"n/a":String.valueOf(v-40));
+        }
+        return out.toString();
+    }
+
     public String describe(byte[] b) {
         if (b==null) return "No valid sample";
         double v=value(b);
@@ -97,20 +127,23 @@ public enum FluenceSignal {
             case AUX_V: return "DC/DC candidate "+number(v)+" V";
             case AUX_A: return "DC/DC candidate "+number(v)+" A";
             case TEMP: case FAN_THRESHOLD: return number(v)+" C";
-            case FAN_HZ: return number(v)+" Hz candidate";
-            case FAN: case PELTIER: case COOLING_REQUEST: return "Command bit candidate "+number(v);
+            case FAN_HZ: return number(v)+" Hz (candidate)";
+            case FAN: case PELTIER: case COOLING_REQUEST: return Double.isNaN(v)?"Unavailable":v==1?"Requested":"Off";
             case MAINS: return "AC candidate "+number(v)+" kW";
             case PLUG: return v==1?"Connected":"Disconnected";
-            case PACK: return "SOC "+scaled(bits(b,0,12),8191,0.02)+"% / pilot candidate "
-                    +scaled(bits(b,38,43),63,1)+" A / pack "+number(v)+" C / power field "
-                    +scaled(bits(b,56,63),255,0.3)+" kW";
-            case LBC:
-                StringBuilder s=new StringBuilder("Heatmap bytes / tentative C (-40)");
-                for (int i=2;i<=11;i+=3) {
-                    int raw=b[i]&255;
-                    s.append("  ").append(raw).append('/').append(raw==255?"n/a":String.valueOf(raw-40));
-                }
-                return s.toString();
+            case PACK: return "SOC "+scaled(bits(b,0,12),8191,0.02)+"% / pilot "+number(v)+" A";
+            case BCB_INPUT: return number(v)+" A AC (estimated)";
+            case BCB_VOLTS: return number(v)+" V AC (estimated)";
+            case BCB_LIMIT: return number(v)+" A advertised (candidate)";
+            case BCB_CURRENT: return Double.isNaN(v)?"Unavailable":"Raw "+(b[0]&255);
+            case BCB_MIN: return "Min current code "+(b[0]&63);
+            case BCB_MAX: return (b[0]&127)==127?"Unavailable":"Max current code "+(b[0]&127);
+            case BCB_POWER: return "Slow power code "+(b[0]&127);
+            case BCB_SWITCH: return "Limit switch bit "+bits(b,6,6)+" / LED "+bits(b,7,7);
+            case BCB_ID: return "Hardware "+hex(b,9,14)+" / software "+hex(b,14,16)
+                    +" / edition "+hex(b,16,18)+" / calibration "+hex(b,18,20);
+            case BCB_BOOT: return "Boot software "+hex(b,0,5);
+            case LBC: return temperatureSummary(b);
             case CLUSTER: return "Schedule candidates "+time(bits(b,21,31))+" / "+time(bits(b,32,42));
             case TIMERS: return "Timer candidates "+time(bits(b,0,10))+" / "+time(bits(b,12,22));
             case SELECT: return "Selection code "+bits(b,0,1)+" / key "+bits(b,8,9);

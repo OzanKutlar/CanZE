@@ -528,10 +528,11 @@ public class ChargingHudActivity extends CanzeActivity implements FieldListener,
     }
 
     private void renderEnergy(ChargeSession session, long nowMs) {
-        long seconds = session.coverageMs() / 1000L;
+        long seconds = (session.coverageMs()+session.interpolatedMs()) / 1000L;
         if (coverageView != null && seconds != shownCoverage) {
             shownCoverage = seconds;
-            coverageView.setText(String.format(java.util.Locale.US, "kWh • %d:%02d sampled", seconds/60, seconds%60));
+            coverageView.setText(String.format(java.util.Locale.US, "kWh • %d:%02d%s", seconds/60, seconds%60,
+                    session.interpolatedMs()>0?" incl. est.":" sampled"));
         }
         long thousandths = Math.round(Math.max(0.0, session.getEnergyKwh(nowMs)) * 1000.0);
         if (thousandths == shownEnergy) return;

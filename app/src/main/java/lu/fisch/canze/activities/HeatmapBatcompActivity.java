@@ -42,16 +42,28 @@ public class HeatmapBatcompActivity extends CanzeActivity implements FieldListen
     private double lastVal [] = {0,15,15,15,15,15,15,15,15,15,15,15,15};
     private int lastCell = 4;
 
+    private FluenceHeatmap fluenceGrid;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (MainActivity.car == MainActivity.CAR_FLUENCE)
-            setTitle("Battery sensors • raw bytes, unverified");
+        if (MainActivity.car == MainActivity.CAR_FLUENCE) {
+            setTitle("Battery temperatures");
+            android.widget.ScrollView scroll=new android.widget.ScrollView(this);
+            fluenceGrid=new FluenceHeatmap(this);
+            scroll.addView(fluenceGrid);
+            setContentView(scroll);
+            return;
+        }
         setContentView(MainActivity.isZOE() ? R.layout.activity_heatmap_batcomp : R.layout.activity_heatmap_batcomp2);
     }
 
     protected void initListeners() {
         MainActivity.getInstance().setDebugListener(this);
+        if (fluenceGrid!=null) {
+            addField(FluenceHeatmap.LAST,5000);
+            return;
+        }
         if(MainActivity.isZOE()) {
             lastCell = 12;
         }
@@ -65,6 +77,12 @@ public class HeatmapBatcompActivity extends CanzeActivity implements FieldListen
     // getting updated by the corresponding reader class.
     @Override
     public void onFieldUpdateEvent(final Field field) {
+        if (fluenceGrid!=null && FluenceHeatmap.LAST.equals(field.getSID())) {
+            runOnUiThread(new Runnable() {
+                public void run() { fluenceGrid.update(); }
+            });
+            return;
+        }
         final String fieldId = field.getSID();
 
         // get the text field
