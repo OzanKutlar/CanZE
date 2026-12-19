@@ -127,7 +127,13 @@ public final class FluenceRun {
             if (signal==BCB_ID || signal==BCB_BOOT || signal==BCB_PARTS || signal==EVC_ID) retry.put(signal,Long.MAX_VALUE);
         } else {
             failed++;
-            if (result.startsWith("ECU refusal NRC 12") || result.startsWith("ECU refusal NRC 31"))
+            // The charger repeatedly rejected these optional identity reads.
+            // Only suppress explicit refusals for this visit. Retry timeouts as usual.
+            if ((signal==BCB_PARTS || signal==BCB_BOOT)
+                    && ("7F"+signal.request.substring(0,2)+"12").equalsIgnoreCase(raw)
+                    && error.length()==0)
+                retry.put(signal,Long.MAX_VALUE);
+            else if (result.startsWith("ECU refusal NRC 12") || result.startsWith("ECU refusal NRC 31"))
                 retry.put(signal,now+120000);
             else if (signal!=PLUG && signal!=PACK_V && signal!=PACK_A)
                 retry.put(signal,now+5000);

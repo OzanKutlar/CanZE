@@ -57,7 +57,7 @@ public final class VehicleControlsActivity extends CanzeActivity {
         int pad=(int)(16*getResources().getDisplayMetrics().density);
         panel.setPadding(pad,pad,pad,pad);
         TextView hint=new TextView(this);
-        hint.setText("Fluence Z.E.  •  1.7  •  Read only\nPark first. Start before plugging in or while charging. For current diagnostics, use Charging priority. Stop and export after 3 loaded comparisons or 5 min of charging. Offline • 30 min maximum.");
+        hint.setText("Fluence Z.E.  •  1.7.1  •  Read only\nPark first. Start before plugging in or while charging. For current diagnostics, use Charging priority. Stop and export after 3 loaded comparisons or 5 min of charging. Offline • 30 min maximum.");
         panel.addView(hint);
         demo=new CheckBox(this);
         demo.setText("Demo • simulated responses");

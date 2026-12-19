@@ -223,7 +223,7 @@ public abstract class Device {
             if (!p.passive() && (ecu==null || ecu.getToId()!=p.tx)) {
                 error="No matching ECU";
             } else {
-                Frame frame=new Frame(p.rx,0,ecu,p.prefix,null);
+                Frame frame=new Frame(p.rx,p.broadcastIntervalMs(),ecu,p.prefix,null);
                 Message reply=p.passive()?requestFreeFrame(frame):requestIsoTpFrame(frame);
                 if (reply.isError() && reply.getErrorKind()!=Message.ERROR_UNSUPPORTED)
                     error=reply.getErrorKind()==Message.ERROR_TIMEOUT?"Timeout": "Transport error "+reply.getError();

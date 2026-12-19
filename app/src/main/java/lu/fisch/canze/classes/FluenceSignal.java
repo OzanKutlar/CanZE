@@ -3,7 +3,7 @@ package lu.fisch.canze.classes;
 import java.util.Locale;
 import lu.fisch.canze.actors.BitReader;
 
-/** Phase 1.7 allowlist. Broadcast IDs are receive filters only, never request headers. */
+/** Phase 1.7.1 allowlist. Broadcast IDs are receive filters only, never request headers. */
 public enum FluenceSignal {
     PACK_V("3203", 2), PACK_A("3204", 2), TEMP("2001", 1),
     AUX_V("3024", 1), AUX_A("3025", 1), BATTERY_12V("2005", 2),
@@ -38,6 +38,16 @@ public enum FluenceSignal {
     }
 
     public boolean passive() { return tx<0; }
+
+    // Fluence column in FFC_Frames.csv. The ELM uses this to size its
+    // passive receive window. Standalone recorder frames bypass Frames.load.
+    public int broadcastIntervalMs() {
+        switch (this) {
+            case PLUG: case MAINS: return 500;
+            case DISPLAY: return 300;
+            default: return passive()?100:0;
+        }
+    }
 
     public String address() {
         return passive()?String.format(Locale.US,"CAN %03X",rx)
