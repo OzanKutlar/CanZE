@@ -64,7 +64,7 @@ final class ChargeComparison {
         b.append("AC estimate   ").append(number(now-acAt<=20000?volts:Double.NaN)).append(" V   ")
                 .append(number(now-iAt<=20000?amps:Double.NaN)).append(" A   ")
                 .append(number(now-acAt<=20000?ac:Double.NaN)).append(" kVA");
-        b.append("\nAdvertised   ").append(number(now-limitAt<=45000?limit:Double.NaN))
+        b.append("\nPilot candidate   ").append(number(now-limitAt<=45000?limit:Double.NaN))
                 .append(" A   •   Battery   ").append(number(now-dcAt<=15000?dc:Double.NaN)).append(" kW");
         b.append("\nDC-DC output estimate   ").append(number(now-auxAt<=30000?aux:Double.NaN)).append(" W");
         if (comparison.length()>0 && now-pairedAt<=15000) b.append('\n').append(comparison);

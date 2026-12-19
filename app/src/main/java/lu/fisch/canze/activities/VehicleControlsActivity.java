@@ -26,7 +26,7 @@ public final class VehicleControlsActivity extends CanzeActivity {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private CheckBox demo;
     private Spinner steps, modes;
-    private TextView cooling;
+    private TextView cooling, charger;
     private TextView caption;
     private Button scan, share, record;
     private TextView runInfo;
@@ -57,7 +57,7 @@ public final class VehicleControlsActivity extends CanzeActivity {
         int pad=(int)(16*getResources().getDisplayMetrics().density);
         panel.setPadding(pad,pad,pad,pad);
         TextView hint=new TextView(this);
-        hint.setText("Fluence Z.E.  •  Read only\nPark first. Start before plugging in or while charging. Wait for paired readings, then stop and export. Offline • 30 min maximum.");
+        hint.setText("Fluence Z.E.  •  1.7  •  Read only\nPark first. Start before plugging in or while charging. For current diagnostics, use Charging priority. Stop and export after 3 loaded comparisons or 5 min of charging. Offline • 30 min maximum.");
         panel.addView(hint);
         demo=new CheckBox(this);
         demo.setText("Demo • simulated responses");
@@ -110,6 +110,12 @@ public final class VehicleControlsActivity extends CanzeActivity {
         status=new TextView(this);
         status.setTextSize(15);
         panel.addView(status);
+        charger=new TextView(this);
+        charger.setTextColor(0xFFE8F6FF);
+        charger.setBackgroundColor(0xFF102337);
+        charger.setPadding(pad,pad,pad,pad);
+        charger.setTextSize(15);
+        panel.addView(charger);
         runInfo=new TextView(this);
         runInfo.setTextSize(15);
         runInfo.setPadding(0,pad,0,0);
@@ -175,6 +181,9 @@ public final class VehicleControlsActivity extends CanzeActivity {
         caption.setVisibility(optional?View.GONE:View.VISIBLE);
         caption.setText(live?"Optional • mark a dashboard change":"Manual snapshots • optional");
         scan.setVisibility(optional?View.GONE:View.VISIBLE);
+        String charging=live?FluenceRecorder.charger():"";
+        charger.setVisibility(charging.length()==0?View.GONE:View.VISIBLE);
+        if (charging.length()>0) charger.setText(charging);
         boolean showCooling=live && FluenceRecorder.modeIndex()!=2;
         cooling.setVisibility(showCooling?View.VISIBLE:View.GONE);
         if (showCooling) cooling.setText("BATTERY COOLING  •  command signals\n"+FluenceRecorder.cooling());

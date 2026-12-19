@@ -29,6 +29,9 @@ public final class FluenceRecorder {
 
     public static synchronized long delayMs() { return run==null?100:run.backoffMs(); }
     public static synchronized int modeIndex() { return run==null?0:run.mode.ordinal(); }
+    public static synchronized String charger() {
+        return active()?run.charger(SystemClock.elapsedRealtime()):"";
+    }
     public static synchronized String cooling() {
         return active()?run.cooling(SystemClock.elapsedRealtime()):"";
     }
@@ -46,7 +49,7 @@ public final class FluenceRecorder {
             generation++;
             run=new FluenceRun(session(context),last,mode);
             note="";
-            write(run.event(System.currentTimeMillis(),"START v1.6 / "+mode+" / read start timestamps / candidate scaling / PF=1 estimates only"));
+            write(run.event(System.currentTimeMillis(),"START v1.7 / "+mode+" / read start timestamps / candidate scaling / PF=1 estimates only"));
         } catch (IOException ex) {
             note="Cannot start recording. "+ex.getMessage();
             run=null;

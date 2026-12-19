@@ -3,13 +3,16 @@ package lu.fisch.canze.classes;
 import java.util.Locale;
 import lu.fisch.canze.actors.BitReader;
 
-/** Phase 1.6 allowlist. Broadcast IDs are receive filters only, never request headers. */
+/** Phase 1.7 allowlist. Broadcast IDs are receive filters only, never request headers. */
 public enum FluenceSignal {
     PACK_V("3203", 2), PACK_A("3204", 2), TEMP("2001", 1),
     AUX_V("3024", 1), AUX_A("3025", 1), BATTERY_12V("2005", 2),
     PELTIER("33FD", 1), FAN("33FE", 1), FAN_HZ("341E", 2),
     FAN_THRESHOLD("3421", 1), COOLING_REQUEST("3392", 1),
     LBC(0x7BB,0x79B,"04",75),
+    EVC_TYPE("3107",1), EVC_BCB("3443",1), EVC_BATTERY("3444",1),
+    EVC_MAINS("3445",2), EVC_MODE("33EC",1), EVC_ID("80",20),
+    BCB_PARTS(0x793,0x792,"EF",20),
     BCB_ID(0x793,0x792,"80",20), BCB_BOOT(0x793,0x792,"F180",5),
     BCB_MIN(0x793,0x792,"3114",1), BCB_MAX(0x793,0x792,"310F",1),
     BCB_POWER(0x793,0x792,"310D",1), BCB_SWITCH(0x793,0x792,"310C",1),
@@ -47,6 +50,15 @@ public enum FluenceSignal {
                 || !raw.regionMatches(true,0,prefix,0,prefix.length())) return null;
         int n=(raw.length()-prefix.length())/2;
         if (n<bytes || (passive() && n>8)) return null;
+        // The compared DIDs have fixed widths. An unexpected layout is evidence
+        // to preserve in the raw log, never a number for the comparison.
+        switch (this) {
+            case BCB_SWITCH: case BCB_POWER: case BCB_INPUT: case BCB_SLOW:
+            case EVC_BCB: case EVC_TYPE: case EVC_BATTERY: case EVC_MAINS: case EVC_MODE:
+                if (n!=bytes) return null;
+                break;
+            default: break;
+        }
         return BitReader.decodeHex(raw.substring(prefix.length()));
     }
 
@@ -74,6 +86,15 @@ public enum FluenceSignal {
             case BCB_VOLTS: return x==0?0:range(x+40,80,280);
             case BCB_LIMIT: return range(x,0,63);
             case BCB_CURRENT: return x;
+            // Bit offsets in *_Fields.csv include a 3-byte positive-response header.
+            case BCB_SWITCH: return x & 7;
+            case BCB_POWER: return (x & 127)==127?Double.NaN:(x & 127)/10.0;
+            case BCB_SLOW: return x/10.0;
+            case EVC_TYPE: return (x&3)==1?10:(x&3)==2?16:Double.NaN;
+            case EVC_BCB: return x/10.0;
+            case EVC_BATTERY: return x*0.3;
+            case EVC_MAINS: return range(x/10.0,0,51); // 100 W per count
+            case EVC_MODE: return range(x&7,0,6);
             case LBC: return (b[73]&255)==255?Double.NaN:(b[73]&255)-40;
             case PLUG: return bits(b,2,2);
             default: return Double.NaN;
@@ -100,6 +121,26 @@ public enum FluenceSignal {
         StringBuilder out=new StringBuilder();
         for (int i=start;i<end;i++) out.append(String.format(Locale.US,"%02X",data[i]&255));
         return out.toString();
+    }
+
+    private static String identifier(byte[] b,int start,int end) {
+        StringBuilder text=new StringBuilder();
+        for (int i=start;i<end;i++) {
+            int ch=b[i]&255;
+            if (ch<32 || ch>126) return "hex "+hex(b,start,end);
+            text.append((char)ch);
+        }
+        return text.toString().trim();
+    }
+
+    // 2180 has a five-character suffix for each of the two part numbers.
+    // Multiple vehicle families share prefix codes. Report the codes separately.
+    private static String identity(byte[] b) {
+        String codes=b.length>=22?" / prefix codes "+hex(b,20,21)+" and "+hex(b,21,22):"";
+        return "Part suffix "+identifier(b,0,5)+" / hardware suffix "+identifier(b,9,14)
+            +" / supplier "+identifier(b,6,9)+" / diag "+hex(b,5,6)
+            +" / software "+hex(b,14,16)+" / edition "+hex(b,16,18)
+            +" / calibration "+hex(b,18,20)+codes;
     }
 
     public static String temperatureSummary(byte[] body) {
@@ -136,12 +177,24 @@ public enum FluenceSignal {
             case BCB_VOLTS: return number(v)+" V AC (estimated)";
             case BCB_LIMIT: return number(v)+" A advertised (candidate)";
             case BCB_CURRENT: return Double.isNaN(v)?"Unavailable":"Raw "+(b[0]&255);
-            case BCB_MIN: return "Min current code "+(b[0]&63);
+            case BCB_MIN: return (b[0]&63)==63?"Reserved candidate 0x3F":"Min current code "+(b[0]&63);
             case BCB_MAX: return (b[0]&127)==127?"Unavailable":"Max current code "+(b[0]&127);
-            case BCB_POWER: return "Slow power code "+(b[0]&127);
-            case BCB_SWITCH: return "Limit switch bit "+bits(b,6,6)+" / LED "+bits(b,7,7);
-            case BCB_ID: return "Hardware "+hex(b,9,14)+" / software "+hex(b,14,16)
-                    +" / edition "+hex(b,16,18)+" / calibration "+hex(b,18,20);
+            case BCB_POWER: return "BCB max   "+number(v)+" kW candidate / 0x"+hex(b,0,1);
+            case BCB_SLOW: return "Slow current   "+number(v)+" A candidate / side unknown";
+            case BCB_SWITCH:
+                if (Double.isNaN(v)) return "Switch unavailable";
+                return "J1772 "+((b[0]&4)!=0?"closed":"open")
+                    +" / limit button "+((b[0]&2)!=0?"pressed":"released")
+                    +" / LED "+((b[0]&1)!=0?"on":"off")+" / 0x"+hex(b,0,1);
+            case BCB_ID: case EVC_ID: return identity(b);
+            case BCB_PARTS: return "Hardware "+identifier(b,0,10)+" / software "+identifier(b,10,20);
+            case EVC_TYPE: return "EVC   "+(Double.isNaN(v)?"unavailable":((int)v)+" A type");
+            case EVC_BCB: return "EVC   "+number(v)+" kW available from BCB";
+            case EVC_BATTERY: return "EVC   "+number(v)+" kW battery allowance";
+            case EVC_MAINS: return "EVC   "+number(v)+" kW mains estimate";
+            case EVC_MODE:
+                String[] modes={"awake","normal","standby","slow charge","quick charge","Nissan quick","zero amp"};
+                return "EVC   "+(Double.isNaN(v)?"unavailable":modes[(int)v]);
             case BCB_BOOT: return "Boot software "+hex(b,0,5);
             case LBC: return temperatureSummary(b);
             case CLUSTER: return "Schedule candidates "+time(bits(b,21,31))+" / "+time(bits(b,32,42));

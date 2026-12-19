@@ -26,7 +26,7 @@ public class FluenceRunTest {
                 assertFalse(f.isIsoTp());
                 assertEquals("",f.getRequestId());
             } else {
-                assertTrue(p.request.matches("22[0-9A-F]{4}|2104|2180"));
+                assertTrue(p.request.matches("22[0-9A-F]{4}|2104|2180|21EF"));
                 assertEquals(p.request,f.getRequestId());
             }
         }
@@ -111,7 +111,7 @@ public class FluenceRunTest {
     @Test public void rotationCoversAllSignalsAndPreservesTsvColumns() {
         Set<FluenceSignal> found=new HashSet<FluenceSignal>();
         run=new FluenceRun(hud,1000,FluenceRun.Mode.ALL);
-        for (int i=0;i<44;i++) {
+        for (int i=0;i<53;i++) {
             FluenceSignal p=run.next();
             found.add(p);
             assertEquals(10,run.accept(p,"","Bad\nreply\tdata",1100+i*1000L,1100+i*1000L,1).trim().split("\t").length);

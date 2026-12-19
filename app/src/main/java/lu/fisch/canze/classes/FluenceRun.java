@@ -12,25 +12,30 @@ public final class FluenceRun {
         Mode(String label) { this.label=label; }
         public String toString() { return label; }
     }
+    // Keep INPUT / SWITCH / POWER / EVC_BCB consecutive for ChargerLimits.
     private static final FluenceSignal[] CHARGE={
-        BCB_INPUT, BCB_VOLTS, PACK_V, PACK_A, BCB_LIMIT, BCB_PWM, PLUG, PACK,
-        AUX_V, AUX_A, BCB_INPUT, BCB_VOLTS, PACK_V, PACK_A, BCB_SLOW, BCB_CURRENT,
-        PELTIER, FAN, BCB_INPUT, BCB_VOLTS, PACK_V, PACK_A, TEMP, PLUG
+        BCB_INPUT,BCB_VOLTS,PACK_V,PACK_A,
+        BCB_INPUT,BCB_SWITCH,BCB_POWER,EVC_BCB,EVC_TYPE,EVC_BATTERY,EVC_MAINS,EVC_MODE,
+        PACK_V,BCB_SLOW,BCB_LIMIT,BCB_PWM,PLUG,PACK,
+        BCB_INPUT,BCB_VOLTS,PACK_V,PACK_A,AUX_V,AUX_A,
+        BCB_INPUT,BCB_VOLTS,PACK_V,PACK_A,PELTIER,FAN,TEMP,PLUG
     };
     private static final FluenceSignal[] THERMAL={
         PLUG, TEMP, LBC, PELTIER, FAN, FAN_HZ, PACK_V, PACK_A,
         AUX_V, AUX_A, COOLING_REQUEST, FAN_THRESHOLD, BATTERY_12V, PACK_V, PACK_A
     };
     private static final FluenceSignal[] CLIMATE={CLUSTER,SELECT,DISPLAY,PREHEAT,CLUSTER,SELECT,PROGRESS,TIMERS};
-    private static final FluenceSignal[] EXTRA={BCB_ID,BCB_BOOT,BCB_SWITCH,BCB_MAX,BCB_MIN,
-        BCB_POWER,LBC,FAN_HZ,CLUSTER,COOLING_REQUEST,BATTERY_12V,FAN_THRESHOLD};
+    private static final FluenceSignal[] EXTRA={BCB_ID,BCB_PARTS,EVC_ID,BCB_BOOT,
+        BCB_MAX,BCB_MIN,LBC,FAN_HZ,CLUSTER,COOLING_REQUEST,BATTERY_12V,FAN_THRESHOLD,BCB_CURRENT};
     private static final FluenceSignal[] ALL={
         BCB_INPUT,BCB_VOLTS,PACK_V,PACK_A,PLUG,PACK,BCB_LIMIT,BCB_PWM,
-        AUX_V,AUX_A,PACK_V,PACK_A,BCB_SLOW,BCB_CURRENT,TEMP,LBC,
+        BCB_INPUT,BCB_SWITCH,BCB_POWER,EVC_BCB,EVC_TYPE,EVC_BATTERY,EVC_MAINS,EVC_MODE,
+        PACK_V,BCB_SLOW,AUX_V,AUX_A,PACK_V,PACK_A,BCB_CURRENT,TEMP,LBC,
         BCB_INPUT,BCB_VOLTS,PACK_V,PACK_A,PELTIER,FAN,FAN_HZ,COOLING_REQUEST,
         CLUSTER,TIMERS,SELECT,DISPLAY,PACK_V,PACK_A,PREHEAT,PROGRESS,MAINS,PLUG,
-        BCB_ID,BCB_BOOT,BCB_SWITCH,BCB_MAX,PACK_V,PACK_A,BCB_MIN,BCB_POWER,BATTERY_12V,FAN_THRESHOLD
+        BCB_ID,BCB_PARTS,EVC_ID,BCB_BOOT,BCB_MAX,PACK_V,PACK_A,BCB_MIN,BATTERY_12V,FAN_THRESHOLD
     };
+    private final ChargerLimits limits=new ChargerLimits();
     private final FluenceSignal[] cycle;
     public final Mode mode;
     private final ChargeComparison comparison=new ChargeComparison();
@@ -75,6 +80,7 @@ public final class FluenceRun {
         stage=label;
         volts=lowV=Double.NaN;
         comparison.clearPairs();
+        limits.clear();
         if (mode==Mode.CLIMATE || mode==Mode.ALL) focus=0;
         else pos=0;
     }
@@ -86,7 +92,7 @@ public final class FluenceRun {
         // Rotate extra diagnostics through short pauses between complete power pairs.
         for (int n=0;n<cycle.length+8;n++) {
             FluenceSignal p;
-            if (mode==Mode.CHARGING && (pos==8 || pos==16 || pos==cycle.length) && !inserted) {
+            if (mode==Mode.CHARGING && (pos==12 || pos==18 || pos==24 || pos==cycle.length) && !inserted) {
                 p=EXTRA[extra%EXTRA.length];
                 inserted=true;
                 extra++;
@@ -118,7 +124,7 @@ public final class FluenceRun {
         if (bytes!=null) {
             failed=0;
             retry.remove(signal);
-            if (signal==BCB_ID || signal==BCB_BOOT) retry.put(signal,Long.MAX_VALUE);
+            if (signal==BCB_ID || signal==BCB_BOOT || signal==BCB_PARTS || signal==EVC_ID) retry.put(signal,Long.MAX_VALUE);
         } else {
             failed++;
             if (result.startsWith("ECU refusal NRC 12") || result.startsWith("ECU refusal NRC 31"))
@@ -126,6 +132,7 @@ public final class FluenceRun {
             else if (signal!=PLUG && signal!=PACK_V && signal!=PACK_A)
                 retry.put(signal,now+5000);
         }
+        String limitDetail=limits.accept(signal,value,now,duration);
         comparison.input(signal,value,now);
         switch (signal) {
             case PACK:
@@ -197,7 +204,7 @@ public final class FluenceRun {
         seen.put(signal,now);
         String delta=old==null?"Baseline":result.equals(old)?"Same":"Was "+old;
         return row(stage,epoch-duration,signal.address(),signal.passive()?"RX":signal.request,
-                signal.name(),raw,result,duration,delta);
+                signal.name(),raw,result+limitDetail,duration,delta);
     }
 
     private static String clean(String value) {
@@ -218,13 +225,27 @@ public final class FluenceRun {
                 received,attempts,total,(now-start)/1000,total-gap,observed.coverageMs()/1000,gap,
                 observed.interpolatedMs()/1000)+" / "+comparison.summary()
                 +String.format(Locale.US," / Separate pack estimate including unconfirmed intervals %.4f kWh (%d s)",
-                    positiveKwh, positiveTime/1000);
+                    positiveKwh, positiveTime/1000)
+                +(chargingView()?" / "+limits.totals():"");
     }
 
     private String field(FluenceSignal signal,long now) {
         if (!last.containsKey(signal)) return "waiting";
         long age=(now-seen.get(signal))/1000;
         return last.get(signal)+" ("+age+"s ago)";
+    }
+
+    private boolean chargingView() { return mode==Mode.CHARGING || mode==Mode.ALL; }
+
+    public String charger(long now) {
+        if (!chargingView()) return "";
+        StringBuilder b=new StringBuilder("CHARGE LIMITS  •  Read only\n").append(limits.progress(now));
+        b.append("\nAC input   ").append(field(BCB_INPUT,now));
+        for (FluenceSignal p:new FluenceSignal[]{BCB_SWITCH,BCB_POWER,EVC_BCB,EVC_TYPE,
+                EVC_BATTERY,EVC_MAINS,EVC_MODE,BCB_SLOW}) {
+            b.append('\n').append(p.request.substring(2)).append("   ").append(field(p,now));
+        }
+        return b.append("\nMatching values do not establish control.").toString();
     }
 
     public String cooling(long now) {
@@ -242,7 +263,7 @@ public final class FluenceRun {
         s.append(mode).append(" • rotations  ").append(complete);
         if (failed>=3) s.append("\nWaiting for ECU replies");
         if (mode==Mode.CHARGING || mode==Mode.ALL) {
-            s.append(comparison.collectEnough()?"\nCharging comparison ready":"\nCollecting paired AC and DC readings");
+            s.append(comparison.collectEnough()?"\nAC and DC readings paired":"\nCollecting paired AC and DC readings");
             s.append("\n").append(comparison.dashboard(now));
         }
         if (mode==Mode.CLIMATE || mode==Mode.ALL || last.containsKey(CLUSTER)) {
@@ -255,7 +276,7 @@ public final class FluenceRun {
             return s.append("\n").append(received).append("/").append(attempts).append(" replies").toString();
         }
         s.append("\n").append(totals(now));
-        for (FluenceSignal p:new FluenceSignal[]{BCB_ID,BCB_BOOT,BCB_MIN,BCB_MAX,BCB_POWER,BCB_SWITCH})
+        for (FluenceSignal p:new FluenceSignal[]{BCB_ID,BCB_PARTS,EVC_ID,BCB_BOOT,BCB_MIN,BCB_MAX})
             if (last.containsKey(p)) s.append("\n").append(p.name()).append("  ").append(field(p,now));
         return s.toString();
     }
