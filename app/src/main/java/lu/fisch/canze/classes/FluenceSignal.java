@@ -12,6 +12,9 @@ public enum FluenceSignal {
     LBC(0x7BB,0x79B,"04",75),
     EVC_TYPE("3107",1), EVC_BCB("3443",1), EVC_BATTERY("3444",1),
     EVC_MAINS("3445",2), EVC_MODE("33EC",1), EVC_ID("80",20),
+    // Only in the optional compatibility check. These fields have no verified
+    // scale or write semantics on the Fluence D300 / 0202 pair.
+    BCB_AC_CFG(0x793,0x792,"5070",1), EVC_SLOW_READ("310F",1),
     BCB_PARTS(0x793,0x792,"EF",20),
     BCB_ID(0x793,0x792,"80",20), BCB_BOOT(0x793,0x792,"F180",5),
     BCB_MIN(0x793,0x792,"3114",1), BCB_MAX(0x793,0x792,"310F",1),
@@ -60,6 +63,7 @@ public enum FluenceSignal {
                 || !raw.regionMatches(true,0,prefix,0,prefix.length())) return null;
         int n=(raw.length()-prefix.length())/2;
         if (n<bytes || (passive() && n>8)) return null;
+        if ((this==BCB_AC_CFG || this==EVC_SLOW_READ) && n>16) return null;
         // The compared DIDs have fixed widths. An unexpected layout is evidence
         // to preserve in the raw log, never a number for the comparison.
         switch (this) {
@@ -196,6 +200,9 @@ public enum FluenceSignal {
                 return "J1772 "+((b[0]&4)!=0?"closed":"open")
                     +" / limit button "+((b[0]&2)!=0?"pressed":"released")
                     +" / LED "+((b[0]&1)!=0?"on":"off")+" / 0x"+hex(b,0,1);
+            case BCB_AC_CFG: case EVC_SLOW_READ:
+                String body=hex(b,0,b.length);
+                return "Read reply 0x"+body+(body.matches("F+")?" (possible unavailable value)":" (unverified)");
             case BCB_ID: case EVC_ID: return identity(b);
             case BCB_PARTS: return "Hardware "+identifier(b,0,10)+" / software "+identifier(b,10,20);
             case EVC_TYPE: return "EVC   "+(Double.isNaN(v)?"unavailable":((int)v)+" A type");

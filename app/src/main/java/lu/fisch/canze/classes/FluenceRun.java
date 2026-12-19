@@ -7,7 +7,8 @@ import static lu.fisch.canze.classes.FluenceSignal.*;
 /** One visit. Times passed to this class are monotonic milliseconds, except epoch. */
 public final class FluenceRun {
     public enum Mode {
-        CHARGING("Charging priority"), THERMAL("Battery cooling"), CLIMATE("Climate schedules"), ALL("Comprehensive");
+        CHARGING("Charging priority"), THERMAL("Battery cooling"), CLIMATE("Climate schedules"), ALL("Comprehensive"),
+        CHECK("AC limit check");
         private final String label;
         Mode(String label) { this.label=label; }
         public String toString() { return label; }
@@ -34,6 +35,11 @@ public final class FluenceRun {
         BCB_INPUT,BCB_VOLTS,PACK_V,PACK_A,PELTIER,FAN,FAN_HZ,COOLING_REQUEST,
         CLUSTER,TIMERS,SELECT,DISPLAY,PACK_V,PACK_A,PREHEAT,PROGRESS,MAINS,PLUG,
         BCB_ID,BCB_PARTS,EVC_ID,BCB_BOOT,BCB_MAX,PACK_V,PACK_A,BCB_MIN,BATTERY_12V,FAN_THRESHOLD
+    };
+    // Single pass. No session switch, retries, actuation, writes or passive waits.
+    // Keep EVC 310F and BCB 310F distinct. The latter is in the normal recorder.
+    private static final FluenceSignal[] CHECKS={
+        BCB_INPUT,BCB_AC_CFG,EVC_TYPE,BCB_POWER,PACK_V,BCB_SLOW,EVC_SLOW_READ
     };
     private final ChargerLimits limits=new ChargerLimits();
     private final FluenceSignal[] cycle;
@@ -67,7 +73,7 @@ public final class FluenceRun {
 
     public FluenceRun(ChargeSession session,long now,Mode selected) {
         mode=selected;
-        cycle=mode==Mode.THERMAL?THERMAL:mode==Mode.CLIMATE?CLIMATE:mode==Mode.ALL?ALL:CHARGE;
+        cycle=mode==Mode.CHECK?CHECKS:mode==Mode.THERMAL?THERMAL:mode==Mode.CLIMATE?CLIMATE:mode==Mode.ALL?ALL:CHARGE;
         latest=now;
         focus=FOCUS.length;
         hud=session;
@@ -76,7 +82,12 @@ public final class FluenceRun {
         hud.breakSampling();
     }
 
+    public boolean checkFinished() {
+        return mode==Mode.CHECK && attempts>=CHECKS.length;
+    }
+
     public void mark(String label) {
+        if (mode==Mode.CHECK) return;
         stage=label;
         volts=lowV=Double.NaN;
         comparison.clearPairs();
@@ -88,6 +99,7 @@ public final class FluenceRun {
     private static final FluenceSignal[] FOCUS={CLUSTER,TIMERS,SELECT,DISPLAY};
     /** First reads after a marker prioritize the two candidate clock broadcasts. */
     public FluenceSignal next() {
+        if (mode==Mode.CHECK) return checkFinished()?null:CHECKS[attempts];
         if (focus<FOCUS.length) return FOCUS[focus++];
         // Rotate extra diagnostics through short pauses between complete power pairs.
         for (int n=0;n<cycle.length+8;n++) {
@@ -120,6 +132,11 @@ public final class FluenceRun {
         else if (!signal.passive() && raw!=null && raw.length()==6 && raw.startsWith("7F"+signal.request.substring(0,2)))
             result="ECU refusal NRC "+raw.substring(4);
         else result="Invalid or short reply";
+        if (mode==Mode.CHECK && bytes==null && error.length()==0 && raw!=null) {
+            if (raw.equalsIgnoreCase("7F2212") || raw.equalsIgnoreCase("7F2231"))
+                result="Read rejected here (NRC "+raw.substring(4)+")";
+            else if (raw.equalsIgnoreCase("7F2222")) result="Conditions not met (NRC 22)";
+        }
         double value=signal.value(bytes);
         if (bytes!=null) {
             failed=0;
@@ -225,7 +242,34 @@ public final class FluenceRun {
         return row(stage,epoch,"","","EVENT","",label,0,"");
     }
 
+    private String checkField(FluenceSignal s) {
+        return last.containsKey(s)?last.get(s):"No result";
+    }
+
+    private String checkConclusion() {
+        String config=checkField(BCB_AC_CFG);
+        if (config.startsWith("Read rejected")) return "The charger rejected the Zoe field in this session.";
+        if (config.startsWith("Read reply") && !config.contains("unavailable"))
+            return "The charger returned data. Its meaning on this Fluence is unverified.";
+        return "The Zoe field check is inconclusive.";
+    }
+
+    // Also saved as the stop event so an interrupted pass cannot look successful.
+    private String checkReport() {
+        return "AC limit check  •  "+Math.min(attempts,CHECKS.length)+"/"+CHECKS.length+" attempted"
+                +"\nBCB 5070   "+checkField(BCB_AC_CFG)
+                +"\nEVC 310F   "+checkField(EVC_SLOW_READ)
+                +"\nAC input   "+checkField(BCB_INPUT)
+                +"\n3107   "+checkField(EVC_TYPE)
+                +"\n310D   "+checkField(BCB_POWER)
+                +"\nPack   "+checkField(PACK_V)
+                +"\nBCB 3133   "+checkField(BCB_SLOW)
+                +(checkFinished()?"\n"+checkConclusion():"")
+                +"\nNo adjustable limit confirmed. No settings changed.";
+    }
+
     public String totals(long now) {
+        if (mode==Mode.CHECK) return checkReport();
         double total=observed.getEnergyKwh(now), gap=observed.interpolatedKwh();
         return String.format(Locale.US,"%d/%d replies • %.4f kWh charge estimate • %d s elapsed / %.4f kWh short intervals (%d s) + %.4f kWh interpolated (%d s)",
                 received,attempts,total,(now-start)/1000,total-gap,observed.coverageMs()/1000,gap,
@@ -265,6 +309,7 @@ public final class FluenceRun {
     }
 
     public String display(long now) {
+        if (mode==Mode.CHECK) return checkReport();
         StringBuilder s=new StringBuilder();
         s.append(mode).append(" • rotations  ").append(complete);
         if (failed>=3) s.append("\nWaiting for ECU replies");

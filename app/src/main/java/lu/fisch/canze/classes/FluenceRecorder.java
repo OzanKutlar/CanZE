@@ -45,7 +45,7 @@ public final class FluenceRecorder {
                 if (!log.renameTo(old)) throw new IOException("Could not rotate report");
             }
             last=SystemClock.elapsedRealtime();
-            until=last+LIMIT;
+            until=last+(mode==FluenceRun.Mode.CHECK?45000L:LIMIT);
             generation++;
             run=new FluenceRun(session(context),last,mode);
             note="";
@@ -72,13 +72,15 @@ public final class FluenceRecorder {
         if (run==null) return;
         energy.breakSampling();
         energy.save();
-        note=reason+" • "+run.mode+" • "+run.totals(SystemClock.elapsedRealtime());
+        note=reason+" • "+(run.mode==FluenceRun.Mode.CHECK?"":run.mode+" • ")
+                +run.totals(SystemClock.elapsedRealtime());
         write(run.event(System.currentTimeMillis(),note));
         run=null;
     }
 
     public static synchronized boolean active() {
-        if (run!=null && SystemClock.elapsedRealtime()>=until) stop("30 minute limit");
+        if (run!=null && SystemClock.elapsedRealtime()>=until)
+            stop(run.mode==FluenceRun.Mode.CHECK?"Check timed out":"30 minute limit");
         return run!=null;
     }
 
@@ -105,13 +107,16 @@ public final class FluenceRecorder {
     }
 
     public static synchronized Sample next() {
-        return active()?new Sample(run.next(),generation):null;
+        if (!active()) return null;
+        FluenceSignal next=run.next();
+        return next==null?null:new Sample(next,generation);
     }
     public static synchronized void accept(Sample ticket,String data,String problem,long duration) {
         if (!active() || generation!=ticket.token) return;
         last=SystemClock.elapsedRealtime();
         String raw=data==null?"":data.toUpperCase(Locale.US);
         write(run.accept(ticket.signal,raw,problem,last,System.currentTimeMillis(),duration));
+        if (run!=null && run.checkFinished()) stop("Check ended");
     }
 
     public static boolean hasReport(Context context) {

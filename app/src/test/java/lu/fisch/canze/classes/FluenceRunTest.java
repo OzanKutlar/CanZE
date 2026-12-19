@@ -116,6 +116,20 @@ public class FluenceRunTest {
             found.add(p);
             assertEquals(10,run.accept(p,"","Bad\nreply\tdata",1100+i*1000L,1100+i*1000L,1).trim().split("\t").length);
         }
+        // Comprehensive still covers every regular signal. The two optional
+        // reads must appear exclusively in the separate compatibility check.
+        Set<FluenceSignal> regular=EnumSet.allOf(FluenceSignal.class);
+        regular.remove(BCB_AC_CFG);
+        regular.remove(EVC_SLOW_READ);
+        assertEquals(regular,found);
+        FluenceRun check=new FluenceRun(new ChargeSession(null),0,FluenceRun.Mode.CHECK);
+        for (int i=0;i<7;i++) {
+            FluenceSignal p=check.next();
+            found.add(p);
+            assertEquals(10,check.accept(p,"","Bad\nreply\tdata",1100+i*1000L,1100+i*1000L,1).trim().split("\t").length);
+        }
+        assertTrue(check.checkFinished());
+        assertEquals(EnumSet.allOf(FluenceSignal.class),found);
         assertEquals(values().length,found.size());
         assertTrue(run.display(46000).contains("rotations  1"));
         assertEquals(10,run.event(5000,"STOP").split("\t",-1).length);
